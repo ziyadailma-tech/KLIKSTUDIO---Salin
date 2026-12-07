@@ -28,7 +28,8 @@ dan memilih peran (Kepala/Petugas). Owner bisa membuat akun langsung, Kepala han
 akun Petugas. Menu sidebar menyesuaikan peran secara otomatis; aksi di luar izin ditolak oleh
 lapisan database dan dicatat sebagai "Akses ditolak" di **Jejak Aktivitas** (waktu UTC). Setiap
 pembuatan/konfirmasi/pembatalan booking, perubahan data master, perubahan akun, dan perubahan sandi
-juga tercatat. Setiap pengguna dapat mengganti sandinya sendiri lewat menu **Ganti sandi** di sidebar.
+juga tercatat. Setiap pengguna bisa mengubah username, nama tampilan, dan sandinya sendiri lewat
+menu **Profil & sandi** di sidebar (username tanpa spasi, mis. `owner_klikstudio`).
 
 ## Dasbor & laporan (P13)
 Menu **Dasbor & Laporan** menampilkan indikator periode terpilih (total booking, pendapatan booking
@@ -54,15 +55,17 @@ Untuk penggunaan online, aplikasi memakai PostgreSQL Supabase agar data tersimpa
 ```toml
 APP_ENV = "production"
 DATABASE_URL = "postgresql://..."
-ADMIN_USERNAME = "username_admin"
+ADMIN_USERNAME = "owner_klikstudio"
 ADMIN_PASSWORD = "password_admin_minimal_8_karakter"
+ADMIN_NAME = "Ziyada"
 ```
 
 Salin connection string PostgreSQL dari pengaturan database Supabase. Setelah rahasia tersebut
 tersedia, aplikasi membuat tabel dan akun awal dari `ADMIN_USERNAME`/`ADMIN_PASSWORD` sebagai
-**Owner**. Pendaftaran mandiri di server hanya berupa permintaan yang harus disetujui Owner, dan
-data contoh tidak dimasukkan. Database lama (peran Admin/Kasir) dimigrasikan otomatis: Admin →
-Kepala, Kasir → Petugas, dan satu akun ditetapkan menjadi Owner.
+**Owner** (nama tampilan dari `ADMIN_NAME`, opsional). Pendaftaran mandiri di server hanya berupa
+permintaan yang harus disetujui Owner, dan data contoh tidak dimasukkan. Database lama (peran
+Admin/Kasir) dimigrasikan otomatis: Admin → Kepala, Kasir → Petugas, dan satu akun ditetapkan
+menjadi Owner.
 
 ## Alur demo UAS (P15)
 Menu **Uji & Demo → Siapkan Demo** menampilkan checklist kesiapan demo (akun, paket, slot, booking,

@@ -150,11 +150,12 @@ class KlikStudioDatabaseTest(unittest.TestCase):
         self.assertEqual(dbx.get_booking(idb)["status_booking"], "Dibatalkan")
 
     def test_pendaftar_menunggu_persetujuan_owner(self):
-        ok, msg = dbx.daftar_admin("calon_kepala", "rahasia123")
+        ok, msg = dbx.daftar_admin("calon_kepala", "rahasia123", nama="Calon Kepala")
         self.assertTrue(ok, msg)
         calon = dbx.autentikasi_admin("calon_kepala", "rahasia123")
         self.assertEqual(calon["status_akun"], "Menunggu")
         self.assertEqual(calon["peran"], "Petugas")
+        self.assertEqual(calon["nama"], "Calon Kepala")
 
         ok, msg = dbx.setujui_akun(calon["id_admin"], "Kepala", aktor=self.admin)
         self.assertFalse(ok)
@@ -172,6 +173,24 @@ class KlikStudioDatabaseTest(unittest.TestCase):
         ok, msg = dbx.tolak_akun(ditolak["id_admin"], aktor=self.owner)
         self.assertTrue(ok, msg)
         self.assertIsNone(dbx.autentikasi_admin("calon_ditolak", "rahasia123"))
+
+    def test_ubah_profil_username_dan_nama(self):
+        ok, msg, baru = dbx.ubah_profil(self.kasir, "petugas_ubah", "Ziyada")
+        self.assertTrue(ok, msg)
+        self.assertEqual(baru["username"], "petugas_ubah")
+        self.assertEqual(baru["nama"], "Ziyada")
+        self.assertIsNone(dbx.autentikasi_admin("petugas_uji", "rahasia123"))
+        self.assertIsNotNone(dbx.autentikasi_admin("petugas_ubah", "rahasia123"))
+
+        ok, msg, _ = dbx.ubah_profil(self.kasir, "owner_uji", "Bentrok")
+        self.assertFalse(ok)
+        self.assertIn("dipakai", msg)
+
+        ok, msg, _ = dbx.ubah_profil(self.kasir, "nama ada spasi", "X")
+        self.assertFalse(ok)
+
+        ok, msg, _ = dbx.ubah_profil(None, "tanpa_sesi", "X")
+        self.assertFalse(ok)
 
     def test_ganti_sandi_dan_kelola_akun_owner(self):
         ok, msg = dbx.ganti_sandi(self.kasir, "sandi_salah", "sandibaru123")

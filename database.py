@@ -196,10 +196,11 @@ def autentikasi_admin(username: str, password: str):
             "status_akun": admin["status_akun"] or "Aktif"}
 
 
-def daftar_admin(username: str, password: str):
+def daftar_admin(username: str, password: str, nama: str = ""):
     """Pendaftaran mandiri: akun pertama menjadi Owner; selain itu berstatus Menunggu."""
     username = (username or "").strip()
     password = password or ""
+    nama = (nama or "").strip()[:60]
     if not 3 <= len(username) <= 32 or not re.fullmatch(r"[A-Za-z0-9_]+", username):
         return False, "Username harus 3-32 karakter dan hanya boleh berisi huruf, angka, atau underscore."
     if not 8 <= len(password) <= 128:
@@ -210,8 +211,9 @@ def daftar_admin(username: str, password: str):
         jumlah = con.execute("SELECT COUNT(*) FROM admin").fetchone()[0]
         peran, status = ("Owner", "Aktif") if jumlah == 0 else ("Petugas", "Menunggu")
         try:
-            con.execute("INSERT INTO admin (username, password_admin, role, status_akun) VALUES (?,?,?,?)",
-                        (username, hash_password(password), peran, status))
+            con.execute("INSERT INTO admin (username, password_admin, nama, role, status_akun) "
+                        "VALUES (?,?,?,?,?)",
+                        (username, hash_password(password), nama or None, peran, status))
         except INTEGRITY_ERRORS:
             return False, "Username sudah terdaftar. Silakan gunakan username lain."
         catat_jejak(con, {"username": username, "peran": "-"}, "Pendaftaran akun",
@@ -369,20 +371,22 @@ def _validasi_akun_baru(con, username: str, password: str):
     return username, None
 
 
-def simpan_akun(username: str, password: str, peran: str, aktor=None):
+def simpan_akun(username: str, password: str, peran: str, aktor=None, nama: str = ""):
     if aktor is not None and not boleh(aktor.get("peran"), "akun"):
         return False, _izin_ditolak(aktor, "akun", "Tambah akun")
     if peran not in PERAN_LIST or peran == "Owner":
         return False, "Peran yang bisa dibuat: Petugas atau Kepala."
     if aktor is not None and peran not in PERAN_DIBERIKAN.get(aktor.get("peran"), set()):
         return False, f"Peran {aktor.get('peran')} tidak boleh membuat akun {peran}. Persetujuan Owner diperlukan."
+    nama = (nama or "").strip()[:60]
     with db() as con:
         username, err = _validasi_akun_baru(con, username, password)
         if err:
             return False, err
         try:
-            con.execute("INSERT INTO admin (username, password_admin, role, status_akun) "
-                        "VALUES (?,?,?,'Aktif')", (username, hash_password(password), peran))
+            con.execute("INSERT INTO admin (username, password_admin, nama, role, status_akun) "
+                        "VALUES (?,?,?,?,'Aktif')",
+                        (username, hash_password(password), nama or None, peran))
         except INTEGRITY_ERRORS:
             return False, "Username sudah terdaftar. Silakan gunakan username lain."
         catat_jejak(con, aktor, "Akun dibuat", f"{username} · peran {peran}")
@@ -472,6 +476,27 @@ def ganti_sandi(aktor, sandi_lama: str, sandi_baru: str):
                     (hash_password(sandi_baru), aktor["id_admin"]))
         catat_jejak(con, aktor, "Sandi diubah", a["username"])
     return True, "Sandi berhasil diganti."
+
+
+def ubah_profil(aktor, username: str, nama: str):
+    """Ubah username & nama tampilan akun sendiri. Mengembalikan sesi terbaru."""
+    if not aktor or not aktor.get("id_admin"):
+        return False, "Sesi tidak valid. Silakan login ulang.", None
+    username = (username or "").strip()
+    nama = (nama or "").strip()[:60]
+    if not 3 <= len(username) <= 32 or not re.fullmatch(r"[A-Za-z0-9_]+", username):
+        return False, "Username harus 3-32 karakter dan hanya boleh berisi huruf, angka, atau underscore.", None
+    with db() as con:
+        bentrok = con.execute("SELECT 1 FROM admin WHERE username=? COLLATE NOCASE AND id_admin<>?",
+                              (username, aktor["id_admin"])).fetchone()
+        if bentrok:
+            return False, "Username sudah dipakai akun lain.", None
+        con.execute("UPDATE admin SET username=?, nama=? WHERE id_admin=?",
+                    (username, nama or None, aktor["id_admin"]))
+        baru = dict(aktor)
+        baru.update({"username": username, "nama": nama or None})
+        catat_jejak(con, baru, "Profil diubah", f"{username} · nama {nama or '-'}")
+    return True, "Profil diperbarui.", baru
 
 
 def list_jejak(batas: int = 200):
@@ -1102,7 +1127,9 @@ def init_db(seed_contoh: bool = True):
                     raise RuntimeError("Set ADMIN_PASSWORD in Streamlit secrets (8-128 characters).")
                 con.execute("INSERT INTO admin (username, password_admin, nama, role, status_akun) "
                             "VALUES (?,?,?,?,?)",
-                            (username, hash_password(password), "Owner KlikStudio", "Owner", "Aktif"))
+                            (username, hash_password(password),
+                             os.environ.get("ADMIN_NAME", "").strip() or "Owner KlikStudio",
+                             "Owner", "Aktif"))
         if con.execute("SELECT COUNT(*) FROM paket_foto").fetchone()[0] == 0:
             con.executemany("INSERT INTO paket_foto (nama_paket, durasi_sesi, harga) VALUES (?,?,?)",
                             [("Paket Solo", 30, 150000), ("Paket Couple", 60, 300000),

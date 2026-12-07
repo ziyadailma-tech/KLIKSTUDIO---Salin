@@ -16,7 +16,7 @@ import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 from PIL import Image
 
-for secret_name in ("APP_ENV", "DATABASE_URL", "ADMIN_USERNAME", "ADMIN_PASSWORD"):
+for secret_name in ("APP_ENV", "DATABASE_URL", "ADMIN_USERNAME", "ADMIN_PASSWORD", "ADMIN_NAME"):
     try:
         os.environ[secret_name] = str(st.secrets[secret_name])
     except (KeyError, StreamlitSecretNotFoundError):
@@ -349,6 +349,8 @@ def page_login():
                     username = st.text_input("Username", key="signup_username", max_chars=32,
                                              placeholder="contoh: petugas_studio",
                                              help="3-32 karakter: huruf, angka, atau underscore.")
+                    nama = st.text_input("Nama tampilan", key="signup_nama", max_chars=60,
+                                         placeholder="contoh: Ziyada (opsional)")
                     password = st.text_input("Password", key="signup_password", type="password",
                                              max_chars=128, placeholder="minimal 8 karakter")
                     konfirmasi = st.text_input("Konfirmasi Password", key="signup_confirm", type="password",
@@ -357,7 +359,7 @@ def page_login():
                         if password != konfirmasi:
                             st.error("Konfirmasi password tidak sama.")
                         else:
-                            ok, msg = dbx.daftar_admin(username, password)
+                            ok, msg = dbx.daftar_admin(username, password, nama=nama)
                             if ok:
                                 st.session_state["auth_notice"] = ("success", msg)
                                 st.session_state["login_username"] = username.strip()
@@ -402,7 +404,18 @@ with st.sidebar:
     if st.session_state.get("menu") not in opsi_menu:
         st.session_state["menu"] = opsi_menu[0]
     st.radio("Menu", opsi_menu, key="menu", label_visibility="collapsed")
-    with st.expander("🔑  Ganti sandi"):
+    with st.expander("👤  Profil & sandi"):
+        with st.form("form_profil"):
+            pf_username = st.text_input("Username", value=admin["username"], max_chars=32, key="pf_username")
+            pf_nama = st.text_input("Nama tampilan", value=admin["nama"] or "", max_chars=60, key="pf_nama")
+            if st.form_submit_button("Simpan profil"):
+                ok, msg, baru = dbx.ubah_profil(admin, pf_username, pf_nama)
+                if ok:
+                    st.session_state["admin"] = baru
+                    st.success(msg)
+                    st.rerun()
+                else:
+                    st.error(msg)
         with st.form("form_ganti_sandi", clear_on_submit=True):
             sandi_lama = st.text_input("Sandi lama", type="password", key="gs_lama")
             sandi_baru = st.text_input("Sandi baru (min. 8)", type="password", key="gs_baru")
@@ -418,7 +431,8 @@ with st.sidebar:
         st.session_state["auth_mode"] = "Sign In"
         st.session_state["auth_choice"] = "Sign In"
         st.session_state["auth_notice"] = None
-        for key in ("login_username", "login_password", "signup_username", "signup_password", "signup_confirm"):
+        for key in ("login_username", "login_password", "signup_username", "signup_nama",
+                    "signup_password", "signup_confirm"):
             st.session_state.pop(key, None)
         st.rerun()
 
@@ -930,11 +944,12 @@ def page_akses():
         sect("Tambah akun langsung")
         with st.form("form_akun", clear_on_submit=True):
             username = st.text_input("Username", max_chars=32, placeholder="contoh: petugas_studio")
+            nama = st.text_input("Nama tampilan", max_chars=60, placeholder="opsional")
             password = st.text_input("Password", type="password", max_chars=128,
                                      placeholder="minimal 8 karakter")
             peran = st.selectbox("Peran", peran_boleh)
             if st.form_submit_button("Buat Akun", type="primary"):
-                ok, msg = dbx.simpan_akun(username, password, peran, aktor=aktor)
+                ok, msg = dbx.simpan_akun(username, password, peran, aktor=aktor, nama=nama)
                 flash("success" if ok else "error", msg)
                 st.rerun()
         st.caption(f"Akun langsung aktif. Peran yang bisa Anda berikan: {', '.join(peran_boleh)}.")
