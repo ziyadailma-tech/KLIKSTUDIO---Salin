@@ -297,9 +297,9 @@ def rentang_tanggal(v):
 
 # ====================================================================== NAVIGASI & AUTENTIKASI
 MENU = ["🏠  Beranda", "🗓️  Kelola Studio", "👥  Data Pelanggan", "📝  Booking", "🎟️  Nota Antrean",
-        "📊  Dasbor & Laporan", "🔐  Akses & Jejak"]
+        "📊  Dasbor & Laporan", "🔐  Akses & Jejak", "🧪  Uji & Demo"]
 MENU_IZIN = {MENU[0]: None, MENU[1]: "studio", MENU[2]: "pelanggan", MENU[3]: "booking",
-             MENU[4]: "nota", MENU[5]: "laporan", MENU[6]: "akun"}
+             MENU[4]: "nota", MENU[5]: "laporan", MENU[6]: "akun", MENU[7]: "uji"}
 if "menu" not in st.session_state:
     st.session_state["menu"] = MENU[0]
 if "admin" not in st.session_state:
@@ -961,6 +961,108 @@ def page_akses():
         st.caption("Waktu jejak tersimpan dalam UTC (bisa berbeda 7 jam dari WIB).")
 
 
+# ====================================================================== HALAMAN: UJI & DEMO
+def page_uji_demo():
+    judul("Uji Aplikasi & Demo", "P14 · uji dari sisi pengguna. P15 · siapkan data dan alur demo UAS.")
+    show_flash()
+    tab_uji, tab_demo = st.tabs(["🧪  Uji Aplikasi", "🎬  Siapkan Demo"])
+
+    with tab_uji:
+        st.caption("Pemeriksaan otomatis: koneksi database, keamanan sandi, izin per peran, nota, "
+                   "konsistensi slot, rekap laporan, dan jejak audit.")
+        if st.button("🔍 Jalankan Uji Sekarang", type="primary", key="uji_jalan"):
+            st.session_state["hasil_uji"] = dbx.cek_kesehatan()
+        hasil = st.session_state.get("hasil_uji")
+        if not hasil:
+            st.info("Klik **Jalankan Uji Sekarang** untuk memeriksa kondisi aplikasi.")
+        else:
+            n_lolos = sum(h["status"] == "Lolos" for h in hasil)
+            n_peringatan = sum(h["status"] == "Peringatan" for h in hasil)
+            n_gagal = sum(h["status"] == "Gagal" for h in hasil)
+            c1, c2, c3 = st.columns(3, gap="medium")
+            with c1:
+                kartu_metric("m-bronze", "✅", "Lolos", str(n_lolos), "pemeriksaan berhasil")
+            with c2:
+                kartu_metric("m-amber", "⚠️", "Peringatan", str(n_peringatan), "perlu dicek, tidak memblokir")
+            with c3:
+                kartu_metric("m-amber", "⛔", "Gagal", str(n_gagal), "perbaiki sebelum demo")
+            ikon = {"Lolos": "✅", "Peringatan": "⚠️", "Gagal": "⛔"}
+            tabel(["Pemeriksaan", "Status", "Detail"],
+                  [[h["nama"], f'{ikon[h["status"]]} {h["status"]}', h["detail"]] for h in hasil])
+            if st.button("📝 Catat Hasil Uji ke Jejak", key="uji_catat"):
+                dbx.catat_uji(st.session_state["admin"],
+                              f"{n_lolos} lolos · {n_peringatan} peringatan · {n_gagal} gagal")
+                flash("success", "Hasil uji tercatat di Jejak Aktivitas.")
+                st.rerun()
+
+        with st.expander("🧰 Uji otomatis & uji folder bersih"):
+            st.markdown("Jalankan seluruh tes aturan bisnis dan smoke test UI dari terminal:")
+            st.code("python -m unittest discover -s tests -v", language="bash")
+            st.markdown("Uji folder bersih: salin proyek **tanpa file `.db`**, jalankan "
+                        "`pip install -r requirements.txt`, lalu `streamlit run app.py`. "
+                        "Hasil uji dan perbaikan tercatat di menu **Akses & Jejak**.")
+
+    with tab_demo:
+        admin = st.session_state["admin"]
+        mesin = "PostgreSQL (Supabase)" if dbx.is_postgres() else "SQLite lokal"
+        lingkungan = "Production" if APP_ENV == "production" else "Local"
+        c1, c2 = st.columns(2, gap="medium")
+        with c1:
+            kartu_metric("m-bronze", "🧭", "Lingkungan", lingkungan, f"database {mesin}")
+        with c2:
+            kartu_metric("m-amber", "🔐", "Pendaftaran mandiri",
+                         "Aktif" if SIGNUP_ALLOWED else "Nonaktif",
+                         "Sign Up tersedia" if SIGNUP_ALLOWED else "akun dibuat Admin")
+
+        hari_ini = date.today().isoformat()
+        n_akun = dbx.one("SELECT COUNT(*) c FROM admin")["c"]
+        n_paket = dbx.one("SELECT COUNT(*) c FROM paket_foto")["c"]
+        n_slot = dbx.one("SELECT COUNT(*) c FROM jadwal_studio WHERE status_jadwal='Tersedia' "
+                         "AND tanggal>=?", (hari_ini,))["c"]
+        n_booking = dbx.one("SELECT COUNT(*) c FROM booking")["c"]
+        n_nota = dbx.one("SELECT COUNT(*) c FROM nota_antrean")["c"]
+        n_selesai = dbx.one("SELECT COUNT(*) c FROM booking WHERE status_booking='Selesai'")["c"]
+        n_jejak = dbx.one("SELECT COUNT(*) c FROM audit_log")["c"]
+        checklist = [
+            ("1 · Login admin", n_akun > 0, f"{n_akun} akun"),
+            ("2 · Data master paket", n_paket > 0, f"{n_paket} paket"),
+            ("3 · Slot jadwal tersedia", n_slot > 0, f"{n_slot} slot hari ini & setelahnya"),
+            ("4 · Transaksi booking", n_booking > 0, f"{n_booking} booking"),
+            ("5 · Nota antrean terbit", n_nota > 0, f"{n_nota} nota"),
+            ("6 · Pendapatan tampil di laporan", n_selesai > 0, f"{n_selesai} booking Selesai"),
+            ("7 · Jejak aktivitas", n_jejak > 0, f"{n_jejak} baris"),
+        ]
+        sect("Checklist alur demo")
+        tabel(["Langkah demo", "Status", "Detail"],
+              [[label, "✅ Siap" if ok else "⚠️ Belum", detail] for label, ok, detail in checklist])
+
+        st.write("")
+        if st.button("🪄 Siapkan / Lengkapi Data Demo", type="primary", key="demo_siap"):
+            ok, msg, rincian = dbx.siapkan_demo(aktor=admin)
+            st.session_state["demo_rincian"] = rincian
+            flash("success" if ok else "error", msg)
+            st.rerun()
+        if st.session_state.get("demo_rincian"):
+            with st.expander("Rincian data demo"):
+                for baris in st.session_state["demo_rincian"]:
+                    st.markdown(f"- {baris}")
+
+        sect("Alur demo UAS", "login → data master → transaksi → laporan → unduh CSV")
+        H('''<div class="group-card" style="max-width:none">
+            <h3>Alur Demo UAS (P15)</h3><ol>
+            <li><b>Login</b> sebagai Admin.</li>
+            <li><b>Data master</b> — Kelola Studio: buat slot dan pastikan paket foto tersedia.</li>
+            <li><b>Transaksi</b> — Booking: catat pelanggan, Simpan &amp; Konfirmasi → nota terbit.</li>
+            <li><b>Nota</b> — Nota Antrean: pratinjau dan unduh nota.</li>
+            <li><b>Laporan</b> — Dasbor &amp; Laporan: pilih periode lalu unduh CSV.</li>
+            <li><b>Hak akses</b> — Akses &amp; Jejak: buat akun Kasir, tunjukkan menu terbatas,
+                penolakan aksi tanpa izin, dan jejak aktivitas.</li>
+            <li><b>Uji</b> — Uji &amp; Demo: jalankan uji, tunjukkan semua Lolos, lalu catat hasilnya.</li>
+            </ol></div>''')
+        st.caption("Deploy: Streamlit Cloud + Supabase. Secrets: APP_ENV=production, DATABASE_URL, "
+                   "ADMIN_USERNAME, ADMIN_PASSWORD.")
+
+
 # ====================================================================== ROUTER
 admin_aktif = st.session_state["admin"]
 izin_menu = MENU_IZIN.get(st.session_state["menu"])
@@ -969,5 +1071,5 @@ if izin_menu and not dbx.boleh(admin_aktif.get("peran"), izin_menu):
 
 PAGES = {MENU[0]: page_beranda, MENU[1]: page_kelola, MENU[2]: page_pelanggan,
          MENU[3]: page_booking, MENU[4]: page_nota, MENU[5]: page_laporan,
-         MENU[6]: page_akses}
+         MENU[6]: page_akses, MENU[7]: page_uji_demo}
 PAGES[st.session_state["menu"]]()

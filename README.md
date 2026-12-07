@@ -1,7 +1,8 @@
 # KlikStudio - Booking Foto (Streamlit)
 
 Aplikasi administrasi studio foto: data pelanggan, paket, slot jadwal, booking, nota antrean,
-hak akses per peran, jejak aktivitas, serta dasbor & laporan per periode (unduh CSV).
+hak akses per peran, jejak aktivitas, dasbor & laporan per periode (unduh CSV), serta menu
+Uji & Demo untuk memeriksa aplikasi dan menyiapkan alur demo UAS.
 
 ## Cara menjalankan (VS Code)
 1. Buka folder ini di VS Code, lalu buka terminal.
@@ -31,8 +32,12 @@ ringkasan selalu cocok dengan baris transaksi.
 python -m unittest discover -s tests -v
 ```
 Mencakup aturan slot/booking/status, hash sandi, izin per peran, jejak audit, rekap laporan, migrasi
-database lama, serta smoke test UI (login, menu per peran, halaman P12/P13). Untuk uji instalasi bersih:
-salin proyek ke folder baru tanpa `.db`, jalankan `pip install -r requirements.txt`, lalu `streamlit run app.py`.
+database lama, smoke test UI, serta penyiapan data demo. Untuk uji instalasi bersih: salin proyek ke
+folder baru tanpa `.db`, jalankan `pip install -r requirements.txt`, lalu `streamlit run app.py`.
+
+Di aplikasi, buka menu **Uji & Demo → Uji Aplikasi** lalu klik *Jalankan Uji Sekarang*. Pemeriksaan
+(koneksi database, hash sandi, matriks izin, nota, konsistensi slot, rekap laporan, jejak) tampil
+sebagai Lolos/Peringatan/Gagal dan dapat dicatat ke Jejak Aktivitas sebagai bukti hasil uji.
 
 ## Deploy dengan Supabase
 Untuk penggunaan online, aplikasi memakai PostgreSQL Supabase agar data tersimpan di luar server Streamlit. Tambahkan nilai berikut di Streamlit Cloud pada **App settings → Secrets** (jangan commit nilai rahasia ke GitHub):
@@ -47,12 +52,18 @@ ADMIN_PASSWORD = "password_admin_minimal_8_karakter"
 Salin connection string PostgreSQL dari pengaturan database Supabase. Setelah rahasia tersebut tersedia, aplikasi membuat tabel dan akun admin awal secara otomatis. Pendaftaran admin dinonaktifkan saat menggunakan PostgreSQL dan data contoh tidak dimasukkan.
 
 ## Alur demo UAS (P15)
+Menu **Uji & Demo → Siapkan Demo** menampilkan checklist kesiapan demo (akun, paket, slot, booking,
+nota, pendapatan, jejak) dan tombol *Siapkan / Lengkapi Data Demo* yang mengisi paket, slot, serta
+tiga booking contoh (Menunggu, Dikonfirmasi, Selesai) secara aman dan idempoten — tidak menggandakan
+data bila ditekan ulang. Setelah checklist hijau, jalankan alur demo:
+
 1. Login sebagai Admin.
 2. Data master: tambah pelanggan dan paket foto di menu masing-masing.
 3. Transaksi: buat slot, lalu catat booking (Simpan & Konfirmasi → nota antrean terbit).
 4. Laporan: buka Dasbor & Laporan, pilih periode, unduh CSV.
 5. Hak akses: buat akun Kasir di Akses & Jejak, login sebagai Kasir untuk menunjukkan menu terbatas
    dan penolakan aksi tanpa izin, lalu cek Jejak Aktivitas sebagai Admin.
+6. Uji: buka Uji & Demo → Uji Aplikasi, jalankan uji, lalu catat hasilnya.
 
 ## Struktur
 - app.py        : tampilan (Streamlit)

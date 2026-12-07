@@ -34,12 +34,14 @@ class KlikStudioAppTest(unittest.TestCase):
     def test_admin_melihat_semua_menu_dan_halaman_baru(self):
         at = self._app(ADMIN)
         opsi = list(at.radio[0].options)
-        self.assertEqual(len(opsi), 7)
+        self.assertEqual(len(opsi), 8)
         self.assertIn("📊  Dasbor & Laporan", opsi)
         self.assertIn("🔐  Akses & Jejak", opsi)
+        self.assertIn("🧪  Uji & Demo", opsi)
 
         for menu, penanda in [("📊  Dasbor & Laporan", "Dasbor &amp; Laporan"),
-                              ("🔐  Akses & Jejak", "Akses &amp; Jejak")]:
+                              ("🔐  Akses & Jejak", "Akses &amp; Jejak"),
+                              ("🧪  Uji & Demo", "Uji Aplikasi")]:
             at.session_state["menu"] = menu
             at.run()
             self.assertFalse(at.exception, at.exception)

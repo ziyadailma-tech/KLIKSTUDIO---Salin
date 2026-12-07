@@ -38,7 +38,7 @@ HARI = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
 
 PERAN_LIST = ["Admin", "Kasir"]
 IZIN_PERAN = {
-    "Admin": {"studio", "pelanggan", "booking", "nota", "laporan", "akun"},
+    "Admin": {"studio", "pelanggan", "booking", "nota", "laporan", "akun", "uji"},
     "Kasir": {"booking", "nota"},
 }
 LABEL_IZIN = {
@@ -48,6 +48,7 @@ LABEL_IZIN = {
     "nota": "Lihat & unduh nota",
     "laporan": "Dasbor & laporan",
     "akun": "Kelola akun & jejak audit",
+    "uji": "Uji aplikasi & siapkan demo",
 }
 
 SCHEMA = """
@@ -314,6 +315,11 @@ def catat_jejak(con, aktor, aksi: str, detail: str = ""):
     con.execute("INSERT INTO audit_log (id_admin, username, peran, aksi, detail) VALUES (?,?,?,?,?)",
                 (aktor.get("id_admin"), aktor.get("username") or "-",
                  aktor.get("peran") or "-", aksi, detail))
+
+
+def catat_uji(aktor, ringkasan: str):
+    with db() as con:
+        catat_jejak(con, aktor, "Uji aplikasi dijalankan", ringkasan)
 
 
 def _izin_ditolak(aktor, izin: str, aksi: str) -> str:
@@ -788,6 +794,132 @@ def rekap_periode(awal: str, akhir: str) -> dict:
         "pelanggan_unik": len({b["id_pelanggan"] for b in data}),
         "per_paket": sorted(per_paket.items(), key=lambda kv: (-kv[1]["jumlah"], kv[0])),
     }
+
+
+# ------------------------------------------------------------------ uji & demo (P14–P15)
+def cek_kesehatan() -> list:
+    """Pemeriksaan integritas cepat untuk halaman Uji Aplikasi."""
+    hasil = []
+
+    def tambah(nama: str, lolos: bool, detail: str, peringatan: bool = False):
+        hasil.append({"nama": nama,
+                      "status": "Lolos" if lolos else ("Peringatan" if peringatan else "Gagal"),
+                      "detail": detail})
+
+    try:
+        with db() as con:
+            con.execute("SELECT 1").fetchone()
+    except Exception as exc:
+        tambah("Koneksi database", False, f"{type(exc).__name__}: {exc}")
+        return hasil
+    tambah("Koneksi database", True, "PostgreSQL (Supabase)" if is_postgres() else "SQLite (lokal)")
+
+    jumlah_akun = one("SELECT COUNT(*) c FROM admin")["c"]
+    jumlah_admin = one("SELECT COUNT(*) c FROM admin WHERE role='Admin'")["c"]
+    tambah("Akun admin tersedia", jumlah_akun >= 1, f"{jumlah_akun} akun · {jumlah_admin} berperan Admin")
+
+    akun = rows("SELECT username, password_admin FROM admin")
+    hash_ok = bool(akun) and all(str(a["password_admin"]).startswith("pbkdf2_sha256$") for a in akun)
+    tambah("Sandi tersimpan sebagai hash", hash_ok,
+           "pbkdf2_sha256 untuk semua akun" if hash_ok else "Ada sandi yang belum memakai hash")
+
+    izin_ok = (all(boleh("Admin", izin) for izin in LABEL_IZIN)
+               and boleh("Kasir", "booking") and boleh("Kasir", "nota")
+               and not any(boleh("Kasir", izin)
+                           for izin in ("studio", "pelanggan", "laporan", "akun", "uji")))
+    tambah("Matriks izin per peran", izin_ok, "Admin penuh · Kasir hanya booking & nota")
+
+    tanpa_nota = one("SELECT COUNT(*) c FROM booking WHERE status_booking IN ('Dikonfirmasi','Selesai') "
+                     "AND id_booking NOT IN (SELECT id_booking FROM nota_antrean)")["c"]
+    tambah("Nota untuk booking terkonfirmasi", tanpa_nota == 0, f"{tanpa_nota} booking tanpa nota")
+
+    slot_lepas = one("SELECT COUNT(*) c FROM booking b JOIN jadwal_studio j ON j.id_jadwal=b.id_jadwal "
+                     "WHERE b.status_booking IN ('Menunggu','Dikonfirmasi','Selesai') "
+                     "AND j.status_jadwal!='Terpesan'")["c"]
+    tambah("Slot booking aktif terkunci", slot_lepas == 0,
+           f"{slot_lepas} booking aktif tanpa slot Terpesan")
+
+    r = rekap_periode("0000-01-01", "9999-12-31")
+    hitung = sum(b["harga"] for b in r["rows"] if b["status_booking"] == "Selesai")
+    tambah("Rekap laporan konsisten", r["pendapatan"] == hitung,
+           f"Pendapatan Selesai {rupiah(hitung)} dari {r['total']} transaksi")
+
+    jumlah_jejak = one("SELECT COUNT(*) c FROM audit_log")["c"]
+    tambah("Jejak aktivitas tercatat", jumlah_jejak > 0, f"{jumlah_jejak} baris", peringatan=True)
+    return hasil
+
+
+DEMO_PELANGGAN = [
+    ("Ayu Lestari", "081234567811", "Paket Couple", "Selesai"),
+    ("Bagas Saputra", "081234567812", "Paket Solo", "Dikonfirmasi"),
+    ("Citra Dewi", "081234567813", "Paket Family", "Menunggu"),
+]
+
+
+def siapkan_demo(aktor=None):
+    """Lengkapi data contoh agar alur demo UAS berjalan dari awal. Aman dijalankan berulang."""
+    if aktor is not None and not boleh(aktor.get("peran"), "uji"):
+        return False, _izin_ditolak(aktor, "uji", "Siapkan data demo"), []
+    if not one("SELECT 1 FROM admin LIMIT 1"):
+        return False, "Belum ada akun admin. Daftarkan akun dulu.", []
+
+    rincian = []
+    if not one("SELECT 1 FROM paket_foto LIMIT 1"):
+        for nama_paket, durasi, harga in [("Paket Solo", 30, 150000), ("Paket Couple", 60, 300000),
+                                          ("Paket Family", 60, 450000)]:
+            simpan_paket(nama_paket, durasi, harga, aktor=aktor)
+        rincian.append("Paket foto dasar dibuat: Solo, Couple, Family.")
+
+    cfg = get_settings()
+    akhir = date.today() + timedelta(days=2)
+    ok, msg, jumlah_slot, _ = buat_slot_rentang(date.today(), akhir, cfg["buka"], cfg["tutup"],
+                                                cfg["durasi"], cfg["jeda"], aktor=aktor)
+    if not ok:
+        return False, msg, rincian
+    if jumlah_slot:
+        rincian.append(f"{jumlah_slot} slot dibuat ({tgl_id(date.today().isoformat())} – "
+                       f"{tgl_id(akhir.isoformat())}).")
+    else:
+        rincian.append("Slot jadwal sudah tersedia (tidak ada duplikasi).")
+
+    paket = {p["nama_paket"]: p for p in rows("SELECT * FROM paket_foto")}
+    dibuat = 0
+    for nama, telepon, nama_paket, target in DEMO_PELANGGAN:
+        if one("SELECT 1 FROM pelanggan p JOIN booking b ON b.id_pelanggan=p.id_pelanggan "
+               "WHERE p.no_telepon=?", (telepon,)):
+            rincian.append(f"{nama}: sudah punya booking, dilewati.")
+            continue
+        f = paket.get(nama_paket)
+        if not f:
+            rincian.append(f"{nama}: {nama_paket} tidak ada, dilewati.")
+            continue
+        slot = None
+        for i in range(7):
+            tersedia = slot_tersedia((date.today() + timedelta(days=i)).isoformat(), f["durasi_sesi"])
+            if tersedia:
+                slot = tersedia[0]
+                break
+        if not slot:
+            rincian.append(f"{nama}: belum ada slot yang cocok, dilewati.")
+            continue
+        ok_b, msg_b, idb = simpan_booking(nama, telepon, f["id_paket"], slot["id_jadwal"],
+                                          target != "Menunggu", aktor=aktor)
+        if not ok_b:
+            rincian.append(f"{nama}: {msg_b}")
+            continue
+        if target == "Selesai":
+            ok_s, msg_s = ubah_status(idb, "Selesai", aktor=aktor)
+            if not ok_s:
+                rincian.append(f"{nama}: {msg_s}")
+                continue
+        dibuat += 1
+        rincian.append(f"{nama} · {nama_paket} · {target} · {tgl_id(slot['tanggal'])} "
+                       f"{fmt_jam(slot['jam_mulai'])}")
+
+    with db() as con:
+        catat_jejak(con, aktor, "Data demo disiapkan", f"{dibuat} booking baru · {jumlah_slot} slot baru")
+    return True, (f"Data demo siap: {dibuat} booking baru, {jumlah_slot} slot baru. "
+                  "Alur demo bisa dijalankan dari awal."), rincian
 
 
 # ------------------------------------------------------------------ paket foto

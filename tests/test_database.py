@@ -156,6 +156,32 @@ class KlikStudioDatabaseTest(unittest.TestCase):
         akun = dbx.rows("SELECT username, role FROM admin")
         self.assertEqual(akun, [{"username": "lama", "role": "Admin"}])
 
+    def test_siapkan_demo_lengkap_idempoten_dan_kasir_ditolak(self):
+        ok, msg, _ = dbx.siapkan_demo(aktor=self.kasir)
+        self.assertFalse(ok)
+        self.assertIn("Ditolak", msg)
+        self.assertEqual(dbx.one("SELECT COUNT(*) c FROM booking")["c"], 0)
+
+        ok, msg, _ = dbx.siapkan_demo(aktor=self.admin)
+        self.assertTrue(ok, msg)
+        self.assertEqual(dbx.one("SELECT COUNT(*) c FROM booking")["c"], 3)
+        self.assertEqual(dbx.one("SELECT COUNT(*) c FROM nota_antrean")["c"], 2)
+        self.assertEqual(dbx.one("SELECT COUNT(*) c FROM booking WHERE status_booking='Selesai'")["c"], 1)
+        self.assertGreater(dbx.rekap_periode("0000-01-01", "9999-12-31")["pendapatan"], 0)
+
+        ok, msg, _ = dbx.siapkan_demo(aktor=self.admin)
+        self.assertTrue(ok, msg)
+        self.assertEqual(dbx.one("SELECT COUNT(*) c FROM booking")["c"], 3)
+
+    def test_cek_kesehatan_tanpa_gagal_setelah_demo(self):
+        dbx.siapkan_demo(aktor=self.admin)
+        hasil = dbx.cek_kesehatan()
+        self.assertTrue(hasil)
+        self.assertEqual([h for h in hasil if h["status"] == "Gagal"], [])
+
+        dbx.catat_uji(self.admin, "uji otomatis")
+        self.assertEqual(dbx.list_jejak(5)[0]["aksi"], "Uji aplikasi dijalankan")
+
 
 if __name__ == "__main__":
     unittest.main()
