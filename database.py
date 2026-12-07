@@ -36,18 +36,23 @@ BULAN = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli",
          "Agustus", "September", "Oktober", "November", "Desember"]
 HARI = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
 
-PERAN_LIST = ["Admin", "Kasir"]
+PERAN_LIST = ["Owner", "Kepala", "Petugas"]
 IZIN_PERAN = {
-    "Admin": {"studio", "pelanggan", "booking", "nota", "laporan", "akun", "uji"},
-    "Kasir": {"booking", "nota"},
+    "Owner": {"laporan", "akun"},
+    "Kepala": {"beranda", "studio", "pelanggan", "booking", "koreksi", "nota", "laporan", "akun", "uji"},
+    "Petugas": {"beranda", "booking", "nota"},
 }
+# Peran yang boleh diberikan tiap aktor saat membuat/mengubah akun.
+PERAN_DIBERIKAN = {"Owner": {"Kepala", "Petugas"}, "Kepala": {"Petugas"}}
 LABEL_IZIN = {
+    "beranda": "Beranda & ringkasan operasional",
     "studio": "Kelola studio (slot & paket)",
     "pelanggan": "Kelola data pelanggan",
-    "booking": "Catat & ubah booking",
+    "booking": "Catat & konfirmasi booking",
+    "koreksi": "Batalkan / koreksi transaksi",
     "nota": "Lihat & unduh nota",
     "laporan": "Dasbor & laporan",
-    "akun": "Kelola akun & jejak audit",
+    "akun": "Kelola akun, persetujuan & jejak",
     "uji": "Uji aplikasi & siapkan demo",
 }
 
@@ -57,7 +62,9 @@ CREATE TABLE IF NOT EXISTS admin (
     username       TEXT NOT NULL UNIQUE,
     password_admin TEXT NOT NULL,
     nama           TEXT,
-    role           TEXT NOT NULL DEFAULT 'Admin'
+    role           TEXT NOT NULL DEFAULT 'Petugas',
+    status_akun    TEXT NOT NULL DEFAULT 'Menunggu'
+                   CHECK (status_akun IN ('Aktif','Menunggu'))
 );
 CREATE TABLE IF NOT EXISTS pelanggan (
     id_pelanggan   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -180,15 +187,17 @@ def verify_password(password: str, stored: str) -> bool:
 
 def autentikasi_admin(username: str, password: str):
     username = (username or "").strip()
-    admin = one("SELECT id_admin, username, nama, password_admin, role FROM admin "
+    admin = one("SELECT id_admin, username, nama, password_admin, role, status_akun FROM admin "
                 "WHERE username=? COLLATE NOCASE", (username,))
     if not admin or not verify_password(password or "", admin["password_admin"]):
         return None
     return {"id_admin": admin["id_admin"], "username": admin["username"],
-            "nama": admin["nama"], "peran": admin["role"] or "Admin"}
+            "nama": admin["nama"], "peran": admin["role"] or "Petugas",
+            "status_akun": admin["status_akun"] or "Aktif"}
 
 
 def daftar_admin(username: str, password: str):
+    """Pendaftaran mandiri: akun pertama menjadi Owner; selain itu berstatus Menunggu."""
     username = (username or "").strip()
     password = password or ""
     if not 3 <= len(username) <= 32 or not re.fullmatch(r"[A-Za-z0-9_]+", username):
@@ -198,12 +207,18 @@ def daftar_admin(username: str, password: str):
     with db() as con:
         if con.execute("SELECT 1 FROM admin WHERE username=? COLLATE NOCASE", (username,)).fetchone():
             return False, "Username sudah terdaftar. Silakan gunakan username lain."
+        jumlah = con.execute("SELECT COUNT(*) FROM admin").fetchone()[0]
+        peran, status = ("Owner", "Aktif") if jumlah == 0 else ("Petugas", "Menunggu")
         try:
-            con.execute("INSERT INTO admin (username, password_admin) VALUES (?,?)",
-                        (username, hash_password(password)))
+            con.execute("INSERT INTO admin (username, password_admin, role, status_akun) VALUES (?,?,?,?)",
+                        (username, hash_password(password), peran, status))
         except INTEGRITY_ERRORS:
             return False, "Username sudah terdaftar. Silakan gunakan username lain."
-    return True, "Akun berhasil didaftarkan. Silakan Sign In."
+        catat_jejak(con, {"username": username, "peran": "-"}, "Pendaftaran akun",
+                    f"peran {peran} · status {status}")
+    if status == "Aktif":
+        return True, "Akun Owner pertama dibuat. Silakan Sign In."
+    return True, "Permintaan akun terkirim. Owner harus menyetujui sebelum akun bisa dipakai."
 
 
 def norm_phone(raw: str) -> str:
@@ -339,44 +354,124 @@ def _kolom_tabel(con, tabel: str) -> set:
 
 
 def list_akun():
-    return rows("SELECT id_admin, username, nama, role FROM admin ORDER BY role, username")
+    return rows("SELECT id_admin, username, nama, role, status_akun FROM admin ORDER BY role, username")
+
+
+def _validasi_akun_baru(con, username: str, password: str):
+    username = (username or "").strip()
+    password = password or ""
+    if not 3 <= len(username) <= 32 or not re.fullmatch(r"[A-Za-z0-9_]+", username):
+        return None, "Username harus 3-32 karakter dan hanya boleh berisi huruf, angka, atau underscore."
+    if not 8 <= len(password) <= 128:
+        return None, "Password harus 8-128 karakter."
+    if con.execute("SELECT 1 FROM admin WHERE username=? COLLATE NOCASE", (username,)).fetchone():
+        return None, "Username sudah terdaftar. Silakan gunakan username lain."
+    return username, None
 
 
 def simpan_akun(username: str, password: str, peran: str, aktor=None):
     if aktor is not None and not boleh(aktor.get("peran"), "akun"):
         return False, _izin_ditolak(aktor, "akun", "Tambah akun")
-    if peran not in PERAN_LIST:
-        return False, "Peran tidak dikenal."
-    ok, msg = daftar_admin(username, password)
-    if not ok:
-        return False, msg
+    if peran not in PERAN_LIST or peran == "Owner":
+        return False, "Peran yang bisa dibuat: Petugas atau Kepala."
+    if aktor is not None and peran not in PERAN_DIBERIKAN.get(aktor.get("peran"), set()):
+        return False, f"Peran {aktor.get('peran')} tidak boleh membuat akun {peran}. Persetujuan Owner diperlukan."
     with db() as con:
-        con.execute("UPDATE admin SET role=? WHERE username=? COLLATE NOCASE",
-                    (peran, username.strip()))
-        catat_jejak(con, aktor, "Akun dibuat", f"{username.strip()} · peran {peran}")
-    return True, f"Akun {username.strip()} dibuat dengan peran {peran}."
+        username, err = _validasi_akun_baru(con, username, password)
+        if err:
+            return False, err
+        try:
+            con.execute("INSERT INTO admin (username, password_admin, role, status_akun) "
+                        "VALUES (?,?,?,'Aktif')", (username, hash_password(password), peran))
+        except INTEGRITY_ERRORS:
+            return False, "Username sudah terdaftar. Silakan gunakan username lain."
+        catat_jejak(con, aktor, "Akun dibuat", f"{username} · peran {peran}")
+    return True, f"Akun {username} dibuat aktif dengan peran {peran}."
+
+
+def setujui_akun(id_admin: int, peran: str, aktor=None):
+    if aktor is not None and (aktor.get("peran") != "Owner" or not boleh(aktor.get("peran"), "akun")):
+        return False, _izin_ditolak(aktor, "akun Owner", "Setujui akun")
+    if peran not in ("Kepala", "Petugas"):
+        return False, "Peran persetujuan harus Kepala atau Petugas."
+    with db() as con:
+        a = con.execute("SELECT username, status_akun FROM admin WHERE id_admin=?", (id_admin,)).fetchone()
+        if not a:
+            return False, "Akun tidak ditemukan."
+        if (a["status_akun"] or "Aktif") != "Menunggu":
+            return False, "Akun ini tidak sedang menunggu persetujuan."
+        con.execute("UPDATE admin SET role=?, status_akun='Aktif' WHERE id_admin=?", (peran, id_admin))
+        catat_jejak(con, aktor, "Akun disetujui", f"{a['username']} · peran {peran}")
+    return True, f"Akun {a['username']} disetujui sebagai {peran}."
+
+
+def tolak_akun(id_admin: int, aktor=None):
+    if aktor is not None and (aktor.get("peran") != "Owner" or not boleh(aktor.get("peran"), "akun")):
+        return False, _izin_ditolak(aktor, "akun Owner", "Tolak akun")
+    with db() as con:
+        a = con.execute("SELECT username, status_akun FROM admin WHERE id_admin=?", (id_admin,)).fetchone()
+        if not a:
+            return False, "Akun tidak ditemukan."
+        if (a["status_akun"] or "Aktif") != "Menunggu":
+            return False, "Hanya akun yang menunggu persetujuan yang bisa ditolak."
+        con.execute("DELETE FROM admin WHERE id_admin=?", (id_admin,))
+        catat_jejak(con, aktor, "Permintaan akun ditolak", a["username"])
+    return True, f"Permintaan akun {a['username']} ditolak dan dihapus."
 
 
 def ubah_peran(id_admin: int, peran: str, aktor=None):
-    if aktor is not None and not boleh(aktor.get("peran"), "akun"):
-        return False, _izin_ditolak(aktor, "akun", "Ubah peran")
-    if peran not in PERAN_LIST:
-        return False, "Peran tidak dikenal."
+    if aktor is not None and (aktor.get("peran") != "Owner" or not boleh(aktor.get("peran"), "akun")):
+        return False, _izin_ditolak(aktor, "akun Owner", "Ubah peran")
+    if peran not in ("Kepala", "Petugas"):
+        return False, "Peran harus Kepala atau Petugas."
     if aktor and id_admin == aktor.get("id_admin"):
         return False, "Peran akun sendiri tidak bisa diubah."
     with db() as con:
         a = con.execute("SELECT username, role FROM admin WHERE id_admin=?", (id_admin,)).fetchone()
         if not a:
             return False, "Akun tidak ditemukan."
+        if a["role"] == "Owner":
+            return False, "Peran Owner tidak bisa diubah dari menu ini."
         if a["role"] == peran:
             return False, f"Akun sudah berperan {peran}."
-        if a["role"] == "Admin":
-            jumlah_admin = con.execute("SELECT COUNT(*) FROM admin WHERE role='Admin'").fetchone()[0]
-            if jumlah_admin <= 1:
-                return False, "Minimal harus ada satu akun Admin."
         con.execute("UPDATE admin SET role=? WHERE id_admin=?", (peran, id_admin))
         catat_jejak(con, aktor, "Peran diubah", f"{a['username']}: {a['role']} → {peran}")
     return True, f"Peran {a['username']} sekarang {peran}."
+
+
+def hapus_akun(id_admin: int, aktor=None):
+    if aktor is not None and (aktor.get("peran") != "Owner" or not boleh(aktor.get("peran"), "akun")):
+        return False, _izin_ditolak(aktor, "akun Owner", "Hapus akun")
+    if aktor and id_admin == aktor.get("id_admin"):
+        return False, "Akun sendiri tidak bisa dihapus."
+    with db() as con:
+        a = con.execute("SELECT username, role FROM admin WHERE id_admin=?", (id_admin,)).fetchone()
+        if not a:
+            return False, "Akun tidak ditemukan."
+        if a["role"] == "Owner":
+            return False, "Akun Owner tidak bisa dihapus."
+        if con.execute("SELECT 1 FROM booking WHERE id_admin=?", (id_admin,)).fetchone():
+            return False, "Akun punya riwayat booking; ubah perannya saja agar jejak transaksi tetap utuh."
+        con.execute("DELETE FROM admin WHERE id_admin=?", (id_admin,))
+        catat_jejak(con, aktor, "Akun dihapus", f"{a['username']} · {a['role']}")
+    return True, f"Akun {a['username']} dihapus."
+
+
+def ganti_sandi(aktor, sandi_lama: str, sandi_baru: str):
+    if not aktor or not aktor.get("id_admin"):
+        return False, "Sesi tidak valid. Silakan login ulang."
+    sandi_baru = sandi_baru or ""
+    if not 8 <= len(sandi_baru) <= 128:
+        return False, "Sandi baru harus 8-128 karakter."
+    with db() as con:
+        a = con.execute("SELECT username, password_admin FROM admin WHERE id_admin=?",
+                        (aktor["id_admin"],)).fetchone()
+        if not a or not verify_password(sandi_lama or "", a["password_admin"]):
+            return False, "Sandi lama salah."
+        con.execute("UPDATE admin SET password_admin=? WHERE id_admin=?",
+                    (hash_password(sandi_baru), aktor["id_admin"]))
+        catat_jejak(con, aktor, "Sandi diubah", a["username"])
+    return True, "Sandi berhasil diganti."
 
 
 def list_jejak(batas: int = 200):
@@ -697,6 +792,8 @@ def simpan_booking(nama: str, telepon: str, id_paket: int, id_jadwal: int, konfi
 def ubah_status(id_booking: int, baru: str, aktor=None):
     if aktor is not None and not boleh(aktor.get("peran"), "booking"):
         return False, _izin_ditolak(aktor, "booking", "Ubah status booking")
+    if aktor is not None and baru == "Dibatalkan" and not boleh(aktor.get("peran"), "koreksi"):
+        return False, _izin_ditolak(aktor, "koreksi", "Batalkan booking")
     with db() as con:
         b = con.execute("SELECT * FROM booking WHERE id_booking=?", (id_booking,)).fetchone()
         if not b:
@@ -729,8 +826,8 @@ def ubah_status(id_booking: int, baru: str, aktor=None):
 
 
 def edit_booking(id_booking: int, nama: str, telepon: str, id_paket: int, aktor=None):
-    if aktor is not None and not boleh(aktor.get("peran"), "booking"):
-        return False, _izin_ditolak(aktor, "booking", "Ubah booking")
+    if aktor is not None and not boleh(aktor.get("peran"), "koreksi"):
+        return False, _izin_ditolak(aktor, "koreksi", "Ubah booking")
     nama, telepon = (nama or "").strip(), norm_phone(telepon)
     err = _validasi_pelanggan(nama, telepon)
     if err:
@@ -750,8 +847,8 @@ def edit_booking(id_booking: int, nama: str, telepon: str, id_paket: int, aktor=
 
 
 def hapus_booking(id_booking: int, aktor=None):
-    if aktor is not None and not boleh(aktor.get("peran"), "booking"):
-        return False, _izin_ditolak(aktor, "booking", "Hapus booking")
+    if aktor is not None and not boleh(aktor.get("peran"), "koreksi"):
+        return False, _izin_ditolak(aktor, "koreksi", "Hapus booking")
     with db() as con:
         b = con.execute("SELECT b.id_jadwal, p.nama_pelanggan FROM booking b "
                         "JOIN pelanggan p ON p.id_pelanggan=b.id_pelanggan "
@@ -814,20 +911,30 @@ def cek_kesehatan() -> list:
         return hasil
     tambah("Koneksi database", True, "PostgreSQL (Supabase)" if is_postgres() else "SQLite (lokal)")
 
-    jumlah_akun = one("SELECT COUNT(*) c FROM admin")["c"]
-    jumlah_admin = one("SELECT COUNT(*) c FROM admin WHERE role='Admin'")["c"]
-    tambah("Akun admin tersedia", jumlah_akun >= 1, f"{jumlah_akun} akun · {jumlah_admin} berperan Admin")
+    jumlah_owner = one("SELECT COUNT(*) c FROM admin WHERE role='Owner'")["c"]
+    jumlah_kepala = one("SELECT COUNT(*) c FROM admin WHERE role='Kepala'")["c"]
+    jumlah_menunggu = one("SELECT COUNT(*) c FROM admin WHERE status_akun='Menunggu'")["c"]
+    tambah("Akun Owner tersedia", jumlah_owner >= 1,
+           f"{jumlah_owner} Owner · {jumlah_kepala} Kepala")
+    tambah("Akun Kepala tersedia", jumlah_kepala >= 1,
+           f"{jumlah_kepala} akun Kepala (buat/ setujui agar operasional lengkap)", peringatan=True)
 
     akun = rows("SELECT username, password_admin FROM admin")
     hash_ok = bool(akun) and all(str(a["password_admin"]).startswith("pbkdf2_sha256$") for a in akun)
     tambah("Sandi tersimpan sebagai hash", hash_ok,
            "pbkdf2_sha256 untuk semua akun" if hash_ok else "Ada sandi yang belum memakai hash")
 
-    izin_ok = (all(boleh("Admin", izin) for izin in LABEL_IZIN)
-               and boleh("Kasir", "booking") and boleh("Kasir", "nota")
-               and not any(boleh("Kasir", izin)
-                           for izin in ("studio", "pelanggan", "laporan", "akun", "uji")))
-    tambah("Matriks izin per peran", izin_ok, "Admin penuh · Kasir hanya booking & nota")
+    izin_ok = (boleh("Kepala", "koreksi") and boleh("Kepala", "uji") and boleh("Kepala", "akun")
+               and boleh("Owner", "akun") and boleh("Owner", "laporan")
+               and not boleh("Owner", "koreksi") and not boleh("Owner", "booking")
+               and boleh("Petugas", "booking") and boleh("Petugas", "nota")
+               and not boleh("Petugas", "koreksi") and not boleh("Petugas", "laporan")
+               and not boleh("Petugas", "akun"))
+    tambah("Matriks izin per peran", izin_ok,
+           "Owner baca & persetujuan · Kepala operasional penuh · Petugas catat transaksi")
+
+    tambah("Permintaan akun diproses", jumlah_menunggu == 0,
+           f"{jumlah_menunggu} akun menunggu persetujuan Owner", peringatan=True)
 
     tanpa_nota = one("SELECT COUNT(*) c FROM booking WHERE status_booking IN ('Dikonfirmasi','Selesai') "
                      "AND id_booking NOT IN (SELECT id_booking FROM nota_antrean)")["c"]
@@ -967,7 +1074,24 @@ def init_db(seed_contoh: bool = True):
             )
         con.executescript(schema)
         if "role" not in _kolom_tabel(con, "admin"):
-            con.execute("ALTER TABLE admin ADD COLUMN role TEXT NOT NULL DEFAULT 'Admin'")
+            con.execute("ALTER TABLE admin ADD COLUMN role TEXT NOT NULL DEFAULT 'Kepala'")
+        if "status_akun" not in _kolom_tabel(con, "admin"):
+            con.execute("ALTER TABLE admin ADD COLUMN status_akun TEXT NOT NULL DEFAULT 'Aktif'")
+        con.execute("UPDATE admin SET role='Kepala' WHERE role='Admin'")
+        con.execute("UPDATE admin SET role='Petugas' WHERE role='Kasir'")
+        con.execute("UPDATE admin SET role='Petugas' WHERE role NOT IN ('Owner','Kepala','Petugas')")
+        con.execute("UPDATE admin SET status_akun='Aktif' WHERE status_akun IS NULL OR status_akun=''")
+        if (not con.execute("SELECT 1 FROM admin WHERE role='Owner' LIMIT 1").fetchone()
+                and con.execute("SELECT COUNT(*) FROM admin").fetchone()[0] > 0):
+            akun_env = os.environ.get("ADMIN_USERNAME", "").strip()
+            kandidat = con.execute("SELECT id_admin FROM admin WHERE LOWER(username)=LOWER(?)",
+                                   (akun_env,)).fetchone() if akun_env else None
+            if not kandidat:
+                kandidat = con.execute("SELECT id_admin FROM admin ORDER BY id_admin LIMIT 1").fetchone()
+            con.execute("UPDATE admin SET role='Owner', status_akun='Aktif' WHERE id_admin=?",
+                        (kandidat[0],))
+            con.execute("INSERT INTO audit_log (username, peran, aksi, detail) "
+                        "VALUES ('sistem','-','Owner awal ditetapkan','migrasi peran')")
         if con.execute("SELECT COUNT(*) FROM admin").fetchone()[0] == 0:
             if is_postgres():
                 username = os.environ.get("ADMIN_USERNAME", "").strip()
@@ -976,8 +1100,9 @@ def init_db(seed_contoh: bool = True):
                     raise RuntimeError("Set ADMIN_USERNAME in Streamlit secrets (3-32 letters, numbers, or underscores).")
                 if not 8 <= len(password) <= 128:
                     raise RuntimeError("Set ADMIN_PASSWORD in Streamlit secrets (8-128 characters).")
-                con.execute("INSERT INTO admin (username, password_admin, nama) VALUES (?,?,?)",
-                            (username, hash_password(password), "Admin KlikStudio"))
+                con.execute("INSERT INTO admin (username, password_admin, nama, role, status_akun) "
+                            "VALUES (?,?,?,?,?)",
+                            (username, hash_password(password), "Owner KlikStudio", "Owner", "Aktif"))
         if con.execute("SELECT COUNT(*) FROM paket_foto").fetchone()[0] == 0:
             con.executemany("INSERT INTO paket_foto (nama_paket, durasi_sesi, harga) VALUES (?,?,?)",
                             [("Paket Solo", 30, 150000), ("Paket Couple", 60, 300000),

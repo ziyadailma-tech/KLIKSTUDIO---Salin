@@ -34,8 +34,8 @@ if APP_ENV == "production" and not dbx.is_postgres():
     raise RuntimeError("Set DATABASE_URL in Streamlit secrets before running in production.")
 
 ASSETS = Path(__file__).parent / "assets"
-SIGNUP_ALLOWED = APP_ENV != "production" and not dbx.is_postgres()
-SEED_CONTOH = SIGNUP_ALLOWED
+SIGNUP_ALLOWED = True  # pendaftaran mandiri = permintaan akun, aktif setelah disetujui Owner
+SEED_CONTOH = APP_ENV != "production" and not dbx.is_postgres()
 
 logo_icon = ASSETS / "logo_icon_transparent.png"
 st.set_page_config(page_title="KlikStudio",
@@ -298,7 +298,7 @@ def rentang_tanggal(v):
 # ====================================================================== NAVIGASI & AUTENTIKASI
 MENU = ["🏠  Beranda", "🗓️  Kelola Studio", "👥  Data Pelanggan", "📝  Booking", "🎟️  Nota Antrean",
         "📊  Dasbor & Laporan", "🔐  Akses & Jejak", "🧪  Uji & Demo"]
-MENU_IZIN = {MENU[0]: None, MENU[1]: "studio", MENU[2]: "pelanggan", MENU[3]: "booking",
+MENU_IZIN = {MENU[0]: "beranda", MENU[1]: "studio", MENU[2]: "pelanggan", MENU[3]: "booking",
              MENU[4]: "nota", MENU[5]: "laporan", MENU[6]: "akun", MENU[7]: "uji"}
 if "menu" not in st.session_state:
     st.session_state["menu"] = MENU[0]
@@ -328,31 +328,32 @@ def page_login():
     with kolom:
         H(f'<div class="login-logo"><img src="{img_uri("logo_wordmark_transparent.png")}"></div>')
         if SIGNUP_ALLOWED:
-            H('<div class="login-title"><h1>Akses Admin</h1><p>Pilih Sign In atau Sign Up untuk melanjutkan.</p></div>')
+            H('<div class="login-title"><h1>Akses Aplikasi</h1>'
+              '<p>Sign In, atau ajukan akun — aktif setelah disetujui Owner.</p></div>')
             if st.session_state["auth_choice"] != st.session_state["auth_mode"]:
                 st.session_state["auth_choice"] = st.session_state["auth_mode"]
-            st.segmented_control("Pilihan akses", ["Sign In", "Sign Up"], key="auth_choice",
+            st.segmented_control("Pilihan akses", ["Sign In", "Ajukan Akun"], key="auth_choice",
                                  on_change=sync_auth_mode)
         else:
             st.session_state["auth_mode"] = "Sign In"
             st.session_state["auth_choice"] = "Sign In"
-            H('<div class="login-title"><h1>Akses Admin</h1><p>Masuk dengan akun admin studio.</p></div>')
+            H('<div class="login-title"><h1>Akses Aplikasi</h1><p>Masuk dengan akun yang sudah disetujui.</p></div>')
         notice = st.session_state.pop("auth_notice", None)
         if notice:
             {"success": st.success, "error": st.error}[notice[0]](notice[1])
         with st.container(border=True):
-            if SIGNUP_ALLOWED and st.session_state["auth_mode"] == "Sign Up":
-                H('<div class="auth-form-title"><h2>Buat Akun Admin</h2>'
-                  '<p>Daftarkan username dan password untuk mengakses dashboard.</p></div>')
+            if SIGNUP_ALLOWED and st.session_state["auth_mode"] == "Ajukan Akun":
+                H('<div class="auth-form-title"><h2>Ajukan Akun</h2>'
+                  '<p>Permintaan diteruskan ke Owner. Akun belum bisa dipakai sebelum disetujui.</p></div>')
                 with st.form("form_daftar_admin", clear_on_submit=True):
                     username = st.text_input("Username", key="signup_username", max_chars=32,
-                                             placeholder="contoh: admin_studio",
+                                             placeholder="contoh: petugas_studio",
                                              help="3-32 karakter: huruf, angka, atau underscore.")
                     password = st.text_input("Password", key="signup_password", type="password",
                                              max_chars=128, placeholder="minimal 8 karakter")
                     konfirmasi = st.text_input("Konfirmasi Password", key="signup_confirm", type="password",
                                                max_chars=128, placeholder="ulangi password")
-                    if st.form_submit_button("Daftar Akun", type="primary"):
+                    if st.form_submit_button("Kirim Permintaan", type="primary"):
                         if password != konfirmasi:
                             st.error("Konfirmasi password tidak sama.")
                         else:
@@ -366,21 +367,24 @@ def page_login():
                                 st.error(msg)
             else:
                 H('<div class="auth-form-title"><h2>Sign In</h2>'
-                  '<p>Masuk menggunakan akun admin yang sudah terdaftar.</p></div>')
+                  '<p>Masuk menggunakan akun yang sudah aktif.</p></div>')
                 with st.form("form_login_admin"):
-                    username = st.text_input("Username", key="login_username", placeholder="masukkan username admin")
+                    username = st.text_input("Username", key="login_username", placeholder="masukkan username")
                     password = st.text_input("Password", key="login_password", type="password",
-                                             placeholder="masukkan password admin")
+                                             placeholder="masukkan password")
                     if st.form_submit_button("Masuk Dashboard", type="primary"):
                         admin = dbx.autentikasi_admin(username, password)
-                        if admin:
+                        if admin and (admin.get("status_akun") or "Aktif") == "Aktif":
                             st.session_state["admin"] = admin
-                            st.session_state["menu"] = MENU[0]
+                            st.session_state["menu"] = menu_tersedia(admin)[0]
                             st.rerun()
+                        elif admin:
+                            st.error("Akun masih menunggu persetujuan Owner.")
                         else:
                             st.error("Username atau password salah.")
         if SIGNUP_ALLOWED:
-            H('<div class="login-note">Akun baru dapat dibuat melalui pilihan Sign Up.</div>')
+            H('<div class="login-note">Akun pertama (database kosong) otomatis menjadi Owner. '
+              'Pendaftar berikutnya menunggu persetujuan Owner.</div>')
 
 
 dbx.init_db(SEED_CONTOH)
@@ -392,12 +396,23 @@ with st.sidebar:
     H(f'<div class="side-logo"><img src="{img_uri("logo_wordmark_transparent.png")}"></div>')
     admin = st.session_state["admin"]
     H(f'<div class="side-admin"><span>LOGIN SEBAGAI</span><b>{esc(admin["nama"] or admin["username"])}</b>'
-      f'<span style="margin-top:.35rem">PERAN · {esc(admin.get("peran") or "Admin")}</span></div>')
+      f'<span style="margin-top:.35rem">PERAN · {esc(admin.get("peran") or "Petugas")}</span></div>')
     H('<div class="side-nav-label">MENU UTAMA</div>')
     opsi_menu = menu_tersedia(admin)
     if st.session_state.get("menu") not in opsi_menu:
         st.session_state["menu"] = opsi_menu[0]
     st.radio("Menu", opsi_menu, key="menu", label_visibility="collapsed")
+    with st.expander("🔑  Ganti sandi"):
+        with st.form("form_ganti_sandi", clear_on_submit=True):
+            sandi_lama = st.text_input("Sandi lama", type="password", key="gs_lama")
+            sandi_baru = st.text_input("Sandi baru (min. 8)", type="password", key="gs_baru")
+            sandi_ulang = st.text_input("Ulangi sandi baru", type="password", key="gs_ulang")
+            if st.form_submit_button("Simpan sandi"):
+                if sandi_baru != sandi_ulang:
+                    st.error("Konfirmasi sandi tidak sama.")
+                else:
+                    ok, msg = dbx.ganti_sandi(admin, sandi_lama, sandi_baru)
+                    (st.success if ok else st.error)(msg)
     if st.button("Logout", key="tombol_logout", use_container_width=True):
         st.session_state["admin"] = None
         st.session_state["auth_mode"] = "Sign In"
@@ -412,7 +427,7 @@ with st.sidebar:
 def page_beranda():
     today = date.today()
     admin = st.session_state["admin"]
-    H(f'''<div class="hero"><div class="hero-copy"><div class="eyebrow">Dashboard Admin</div>
+    H(f'''<div class="hero"><div class="hero-copy"><div class="eyebrow">Dashboard {esc(admin["peran"])}</div>
         <h1>Selamat datang di KlikStudio 👋</h1>
         <p class="hero-date">{esc(dbx.hari_tgl_id(today))}</p>
         <p>Kelola jadwal, paket foto, booking, dan nota antrean dari satu tempat.</p></div>
@@ -427,7 +442,7 @@ def page_beranda():
     c1, c2 = st.columns(2, gap="medium")
     with c1:
         H(f'<div class="kcard metric m-amber"><div class="ico">⏳</div><div><div class="lbl">Booking Menunggu</div>'
-          f'<div class="val">{len(menunggu)}</div><div class="sub">menunggu konfirmasi admin</div></div></div>')
+          f'<div class="val">{len(menunggu)}</div><div class="sub">menunggu konfirmasi Kepala</div></div></div>')
     with c2:
         H(f'<div class="kcard metric m-bronze"><div class="ico">🕘</div><div><div class="lbl">Slot Tersedia Hari Ini</div>'
           f'<div class="val">{n_slot}</div><div class="sub">slot berstatus Tersedia</div></div></div>')
@@ -455,11 +470,11 @@ def page_beranda():
                 ok, msg = dbx.ubah_status(bk["id_booking"], "Dikonfirmasi", aktor=admin)
                 flash("success" if ok else "error", msg)
                 st.rerun()
-            if cb2.button("✖️ Batalkan", key=f"db_{bk['id_booking']}"):
+            if dbx.boleh(admin.get("peran"), "koreksi") and cb2.button(
+                    "✖️ Batalkan", key=f"db_{bk['id_booking']}"):
                 ok, msg = dbx.ubah_status(bk["id_booking"], "Dibatalkan", aktor=admin)
                 flash("success" if ok else "error", msg)
                 st.rerun()
-
     sect("Jadwal hari ini", tgl_id(today.isoformat()))
     slots = dbx.rows("SELECT * FROM jadwal_studio WHERE tanggal=? ORDER BY jam_mulai", (today.isoformat(),))
     aktif = {x["id_jadwal"]: x for x in dbx.list_booking("b.status_booking IN ('Menunggu','Dikonfirmasi','Selesai')")}
@@ -732,6 +747,7 @@ def tab_booking_baru():
 
 def tab_riwayat():
     admin = st.session_state["admin"]
+    boleh_koreksi = dbx.boleh(admin.get("peran"), "koreksi")
     semua = dbx.list_booking()
     f1, f2, f3 = st.columns([2, 2, 2], gap="medium")
     status_f = f1.multiselect("Filter status", dbx.STATUS_BOOKING, placeholder="Semua status")
@@ -767,21 +783,22 @@ def tab_riwayat():
     b = bm[pid]
     with st.container(border=True):
         s1, s2 = st.columns([2, 1], vertical_alignment="bottom")
-        pilihan = [s for s in dbx.STATUS_BOOKING if s != b["status_booking"]]
+        pilihan = [s for s in dbx.STATUS_BOOKING if s != b["status_booking"]
+                   and (boleh_koreksi or s != "Dibatalkan")]
         baru = s1.selectbox(f"Ubah status (saat ini: {b['status_booking']})", pilihan, key=f"st_{pid}_{b['status_booking']}")
         if s2.button("Terapkan", key=f"ap_{pid}", type="primary"):
             ok, msg = dbx.ubah_status(pid, baru, aktor=admin)
             flash("success" if ok else "error", msg)
             st.rerun()
         st.caption("Aturan: Menunggu → Dikonfirmasi → Selesai. Menunggu tidak boleh langsung Selesai. "
-                   "Dibatalkan melepas slot.")
+                   "Pembatalan melepas slot dan hanya bisa dilakukan Kepala.")
 
         if b["nomor_antrean"]:
             st.download_button("⬇️ Unduh Nota (.txt)", dbx.nota_txt(b).encode("utf-8"),
                                file_name=f"nota_antrean_{b['tanggal']}_{int(b['nomor_antrean']):03d}.txt",
                                mime="text/plain", key=f"rw_dl_{pid}")
 
-    if b["status_booking"] in dbx.STATUS_AKTIF:
+    if boleh_koreksi and b["status_booking"] in dbx.STATUS_AKTIF:
         with st.expander("✏️ Edit data booking"):
             pk = {p["id_paket"]: p for p in dbx.rows("SELECT * FROM paket_foto ORDER BY durasi_sesi")}
             en = st.text_input("Nama pelanggan", value=b["nama_pelanggan"], key=f"en_{pid}")
@@ -792,12 +809,13 @@ def tab_riwayat():
                 ok, msg = dbx.edit_booking(pid, en, et, ep, aktor=admin)
                 flash("success" if ok else "error", msg)
                 st.rerun()
-    with st.expander("🗑️ Hapus booking"):
-        yakin = st.checkbox("Saya yakin ingin menghapus booking ini (nota ikut terhapus, slot dilepas).", key=f"hy_{pid}")
-        if st.button("Hapus Booking", key=f"hx_{pid}", disabled=not yakin):
-            ok, msg = dbx.hapus_booking(pid, aktor=admin)
-            flash("success" if ok else "error", msg)
-            st.rerun()
+    if boleh_koreksi:
+        with st.expander("🗑️ Hapus booking"):
+            yakin = st.checkbox("Saya yakin ingin menghapus booking ini (nota ikut terhapus, slot dilepas).", key=f"hy_{pid}")
+            if st.button("Hapus Booking", key=f"hx_{pid}", disabled=not yakin):
+                ok, msg = dbx.hapus_booking(pid, aktor=admin)
+                flash("success" if ok else "error", msg)
+                st.rerun()
 
 
 def page_booking():
@@ -902,49 +920,100 @@ def page_laporan():
 
 # ====================================================================== HALAMAN: AKSES & JEJAK
 def page_akses():
-    judul("Akses & Jejak", "Kelola akun dan peran pengguna, lalu pantau siapa melakukan apa.")
+    judul("Akses & Jejak", "Kelola akun dan peran, setujui pendaftar baru, lalu pantau siapa melakukan apa.")
     show_flash()
     aktor = st.session_state["admin"]
+    is_owner = aktor.get("peran") == "Owner"
     tab_akun, tab_izin, tab_jejak = st.tabs(["👤  Akun & Peran", "🔐  Matriks Izin", "🧾  Jejak Aktivitas"])
+
+    def form_tambah_akun(peran_boleh):
+        sect("Tambah akun langsung")
+        with st.form("form_akun", clear_on_submit=True):
+            username = st.text_input("Username", max_chars=32, placeholder="contoh: petugas_studio")
+            password = st.text_input("Password", type="password", max_chars=128,
+                                     placeholder="minimal 8 karakter")
+            peran = st.selectbox("Peran", peran_boleh)
+            if st.form_submit_button("Buat Akun", type="primary"):
+                ok, msg = dbx.simpan_akun(username, password, peran, aktor=aktor)
+                flash("success" if ok else "error", msg)
+                st.rerun()
+        st.caption(f"Akun langsung aktif. Peran yang bisa Anda berikan: {', '.join(peran_boleh)}.")
 
     with tab_akun:
         akun = dbx.list_akun()
-        tabel(["ID", "Username", "Nama", "Peran"],
-              [[a["id_admin"], a["username"], a["nama"] or "-", a["role"]] for a in akun])
-        kiri, kanan = st.columns(2, gap="large")
-        with kiri:
-            sect("Tambah akun")
-            with st.form("form_akun", clear_on_submit=True):
-                username = st.text_input("Username", max_chars=32, placeholder="contoh: kasir_studio")
-                password = st.text_input("Password", type="password", max_chars=128,
-                                         placeholder="minimal 8 karakter")
-                peran = st.selectbox("Peran", dbx.PERAN_LIST)
-                if st.form_submit_button("Buat Akun", type="primary"):
-                    ok, msg = dbx.simpan_akun(username, password, peran, aktor=aktor)
-                    flash("success" if ok else "error", msg)
-                    st.rerun()
-        with kanan:
-            sect("Ubah peran akun lain")
-            lain = [a for a in akun if a["id_admin"] != aktor["id_admin"]]
-            if not lain:
-                st.caption("Belum ada akun lain. Buat akun kasir lewat form di samping.")
+        tabel(["ID", "Username", "Nama", "Peran", "Status akun"],
+              [[a["id_admin"], a["username"], a["nama"] or "-", a["role"],
+                "⏳ Menunggu" if (a["status_akun"] or "Aktif") == "Menunggu" else "✅ Aktif"]
+               for a in akun],
+              kosong="Belum ada akun.")
+
+        if is_owner:
+            menunggu = [a for a in akun if (a["status_akun"] or "Aktif") == "Menunggu"]
+            sect("Persetujuan pendaftar baru", f"{len(menunggu)} permintaan menunggu")
+            if not menunggu:
+                st.caption("Tidak ada permintaan akun yang menunggu. Pendaftar lewat "
+                           "'Ajukan Akun' akan tampil di sini.")
             else:
-                pid = st.selectbox("Akun", [a["id_admin"] for a in lain], key="akun_pilih",
-                                   format_func=lambda i: next(
-                                       f"{a['username']} · {a['role']}" for a in lain if a["id_admin"] == i))
-                peran_baru = st.selectbox("Peran baru", dbx.PERAN_LIST, key="akun_peran")
-                if st.button("Simpan Peran", type="primary", key="akun_simpan"):
-                    ok, msg = dbx.ubah_peran(pid, peran_baru, aktor=aktor)
+                pilih = st.selectbox("Permintaan akun", [a["id_admin"] for a in menunggu],
+                                     key="setuju_pilih",
+                                     format_func=lambda i: next(
+                                         f"{a['username']} · {a['nama'] or 'tanpa nama'}"
+                                         for a in menunggu if a["id_admin"] == i))
+                peran_setuju = st.radio("Setujui sebagai", ["Petugas", "Kepala"],
+                                        horizontal=True, key="setuju_peran")
+                c1, c2 = st.columns(2, gap="small")
+                if c1.button("✅ Setujui akun", type="primary", key="setuju_ya",
+                             use_container_width=True):
+                    ok, msg = dbx.setujui_akun(pilih, peran_setuju, aktor=aktor)
                     flash("success" if ok else "error", msg)
                     st.rerun()
-            st.caption("Peran akun sendiri tidak bisa diubah, dan minimal satu akun harus tetap Admin.")
+                if c2.button("✖️ Tolak & hapus", key="setuju_tidak", use_container_width=True):
+                    ok, msg = dbx.tolak_akun(pilih, aktor=aktor)
+                    flash("success" if ok else "error", msg)
+                    st.rerun()
+                st.caption("Setujui = akun aktif dengan peran pilihan (bisa diubah nanti). "
+                           "Tolak = permintaan dihapus dari daftar.")
+
+        peran_boleh = [p for p in ("Kepala", "Petugas")
+                       if p in dbx.PERAN_DIBERIKAN.get(aktor.get("peran"), set())]
+        if is_owner:
+            kiri, kanan = st.columns(2, gap="large")
+            with kiri:
+                form_tambah_akun(peran_boleh)
+            with kanan:
+                lain = [a for a in akun
+                        if a["id_admin"] != aktor["id_admin"] and a["role"] != "Owner"]
+                sect("Ubah peran akun")
+                if not lain:
+                    st.caption("Belum ada akun Kepala/Petugas yang bisa diubah.")
+                else:
+                    pid = st.selectbox("Akun", [a["id_admin"] for a in lain], key="akun_pilih",
+                                       format_func=lambda i: next(
+                                           f"{a['username']} · {a['role']}"
+                                           for a in lain if a["id_admin"] == i))
+                    peran_baru = st.selectbox("Peran baru", ["Petugas", "Kepala"], key="akun_peran")
+                    if st.button("Simpan Peran", type="primary", key="akun_simpan"):
+                        ok, msg = dbx.ubah_peran(pid, peran_baru, aktor=aktor)
+                        flash("success" if ok else "error", msg)
+                        st.rerun()
+                    with st.expander("🗑️ Hapus akun"):
+                        yakin = st.checkbox("Saya yakin menghapus akun ini.", key="akun_hapus_yakin")
+                        if st.button("Hapus Akun", key="akun_hapus", disabled=not yakin):
+                            ok, msg = dbx.hapus_akun(pid, aktor=aktor)
+                            flash("success" if ok else "error", msg)
+                            st.rerun()
+                st.caption("Peran Owner tidak bisa diubah atau dihapus. Akun yang punya riwayat "
+                           "booking hanya bisa diubah perannya agar jejak transaksi tetap utuh.")
+        else:
+            form_tambah_akun(peran_boleh)
+            st.caption("Persetujuan pendaftar, ubah peran, dan hapus akun hanya bisa dilakukan Owner.")
 
     with tab_izin:
         baris = [[label] + ["✅" if dbx.boleh(p, izin) else "—" for p in dbx.PERAN_LIST]
                  for izin, label in dbx.LABEL_IZIN.items()]
         tabel(["Izin"] + dbx.PERAN_LIST, baris)
-        st.caption("Menu sidebar otomatis mengikuti izin. Aksi di luar izin ditolak oleh sistem "
-                   "dan tetap tercatat di tab Jejak Aktivitas.")
+        st.caption("Menu sidebar otomatis mengikuti izin (least privilege). Aksi di luar izin ditolak "
+                   "oleh sistem dan tercatat sebagai 'Akses ditolak' di tab Jejak Aktivitas.")
 
     with tab_jejak:
         f1, f2 = st.columns([3, 1])
@@ -1011,11 +1080,12 @@ def page_uji_demo():
             kartu_metric("m-bronze", "🧭", "Lingkungan", lingkungan, f"database {mesin}")
         with c2:
             kartu_metric("m-amber", "🔐", "Pendaftaran mandiri",
-                         "Aktif" if SIGNUP_ALLOWED else "Nonaktif",
-                         "Sign Up tersedia" if SIGNUP_ALLOWED else "akun dibuat Admin")
+                         "Ajukan Akun" if SIGNUP_ALLOWED else "Nonaktif",
+                         "aktif setelah disetujui Owner" if SIGNUP_ALLOWED else "akun dibuat Owner")
 
         hari_ini = date.today().isoformat()
         n_akun = dbx.one("SELECT COUNT(*) c FROM admin")["c"]
+        n_menunggu = dbx.one("SELECT COUNT(*) c FROM admin WHERE status_akun='Menunggu'")["c"]
         n_paket = dbx.one("SELECT COUNT(*) c FROM paket_foto")["c"]
         n_slot = dbx.one("SELECT COUNT(*) c FROM jadwal_studio WHERE status_jadwal='Tersedia' "
                          "AND tanggal>=?", (hari_ini,))["c"]
@@ -1024,7 +1094,7 @@ def page_uji_demo():
         n_selesai = dbx.one("SELECT COUNT(*) c FROM booking WHERE status_booking='Selesai'")["c"]
         n_jejak = dbx.one("SELECT COUNT(*) c FROM audit_log")["c"]
         checklist = [
-            ("1 · Login admin", n_akun > 0, f"{n_akun} akun"),
+            ("1 · Login Owner & Kepala", n_akun > 0, f"{n_akun} akun"),
             ("2 · Data master paket", n_paket > 0, f"{n_paket} paket"),
             ("3 · Slot jadwal tersedia", n_slot > 0, f"{n_slot} slot hari ini & setelahnya"),
             ("4 · Transaksi booking", n_booking > 0, f"{n_booking} booking"),
@@ -1032,6 +1102,9 @@ def page_uji_demo():
             ("6 · Pendapatan tampil di laporan", n_selesai > 0, f"{n_selesai} booking Selesai"),
             ("7 · Jejak aktivitas", n_jejak > 0, f"{n_jejak} baris"),
         ]
+        if n_menunggu:
+            checklist.append(("8 · Permintaan akun diproses", False,
+                              f"{n_menunggu} akun masih menunggu persetujuan Owner"))
         sect("Checklist alur demo")
         tabel(["Langkah demo", "Status", "Detail"],
               [[label, "✅ Siap" if ok else "⚠️ Belum", detail] for label, ok, detail in checklist])
@@ -1047,27 +1120,29 @@ def page_uji_demo():
                 for baris in st.session_state["demo_rincian"]:
                     st.markdown(f"- {baris}")
 
-        sect("Alur demo UAS", "login → data master → transaksi → laporan → unduh CSV")
+        sect("Alur demo UAS", "ajukan akun → persetujuan Owner → transaksi → laporan → unduh CSV")
         H('''<div class="group-card" style="max-width:none">
             <h3>Alur Demo UAS (P15)</h3><ol>
-            <li><b>Login</b> sebagai Admin.</li>
+            <li><b>Akses</b> — di halaman login, ajukan akun baru, lalu login sebagai <b>Owner</b>
+                dan setujui permintaan itu di Akses &amp; Jejak (peran Kepala atau Petugas).</li>
+            <li><b>Login</b> sebagai <b>Kepala</b> untuk operasional harian.</li>
             <li><b>Data master</b> — Kelola Studio: buat slot dan pastikan paket foto tersedia.</li>
             <li><b>Transaksi</b> — Booking: catat pelanggan, Simpan &amp; Konfirmasi → nota terbit.</li>
             <li><b>Nota</b> — Nota Antrean: pratinjau dan unduh nota.</li>
-            <li><b>Laporan</b> — Dasbor &amp; Laporan: pilih periode lalu unduh CSV.</li>
-            <li><b>Hak akses</b> — Akses &amp; Jejak: buat akun Kasir, tunjukkan menu terbatas,
-                penolakan aksi tanpa izin, dan jejak aktivitas.</li>
-            <li><b>Uji</b> — Uji &amp; Demo: jalankan uji, tunjukkan semua Lolos, lalu catat hasilnya.</li>
+            <li><b>Laporan</b> — Owner/Kepala membuka Dasbor &amp; Laporan, pilih periode, unduh CSV.</li>
+            <li><b>Hak akses</b> — login sebagai Petugas: menu terbatas, tidak bisa membatalkan
+                transaksi; penolakan tercatat sebagai 'Akses ditolak' di Jejak.</li>
+            <li><b>Uji</b> — Uji &amp; Demo (Kepala): jalankan uji, tunjukkan semua Lolos, catat hasilnya.</li>
             </ol></div>''')
         st.caption("Deploy: Streamlit Cloud + Supabase. Secrets: APP_ENV=production, DATABASE_URL, "
-                   "ADMIN_USERNAME, ADMIN_PASSWORD.")
+                   "ADMIN_USERNAME, ADMIN_PASSWORD — akun dari secrets otomatis menjadi Owner.")
 
 
 # ====================================================================== ROUTER
 admin_aktif = st.session_state["admin"]
 izin_menu = MENU_IZIN.get(st.session_state["menu"])
 if izin_menu and not dbx.boleh(admin_aktif.get("peran"), izin_menu):
-    st.session_state["menu"] = MENU[0]
+    st.session_state["menu"] = menu_tersedia(admin_aktif)[0]
 
 PAGES = {MENU[0]: page_beranda, MENU[1]: page_kelola, MENU[2]: page_pelanggan,
          MENU[3]: page_booking, MENU[4]: page_nota, MENU[5]: page_laporan,

@@ -10,16 +10,25 @@ Uji & Demo untuk memeriksa aplikasi dan menyiapkan alur demo UAS.
 3. pip install -r requirements.txt
 4. streamlit run app.py
 
-Saat dijalankan lokal, database SQLite (`klikstudio_app.db`) dibuat otomatis. Akun admin lokal pertama dibuat melalui Sign Up; slot dan data contoh dibuat otomatis saat admin sudah ada.
+Saat dijalankan lokal, database SQLite (`klikstudio_app.db`) dibuat otomatis. Akun pertama yang
+diajukan lewat **Ajukan Akun** (database kosong) otomatis menjadi **Owner**; permintaan akun
+berikutnya berstatus *Menunggu* sampai disetujui Owner. Slot dan data contoh dibuat otomatis saat
+sudah ada akun aktif.
 
 ## Peran & hak akses (P12)
-- **Admin**: semua menu, termasuk Kelola Studio, Data Pelanggan, Dasbor & Laporan, dan Akses & Jejak.
-- **Kasir**: Beranda, Booking, dan Nota Antrean.
+- **Owner**: hanya Dasbor & Laporan dan Akses & Jejak — menyetujui pendaftar baru, mengubah peran,
+  menghapus akun, dan memantau jejak. Owner tidak membuat transaksi.
+- **Kepala**: semua menu operasional (Kelola Studio, Data Pelanggan, Booking, Nota Antrean,
+  Dasbor & Laporan, Akses & Jejak, Uji & Demo) termasuk membatalkan/mengoreksi transaksi.
+- **Petugas**: Beranda, Booking, dan Nota Antrean saja — tidak bisa membatalkan transaksi,
+  mengubah data master, atau membuka laporan/akun.
 
-Admin membuat akun kasir dan mengubah peran di menu **Akses & Jejak → Akun & Peran**. Menu sidebar
-menyesuaikan peran secara otomatis; aksi di luar izin ditolak oleh lapisan database dan dicatat sebagai
-"Akses ditolak". Setiap pembuatan/konfirmasi/pembatalan booking, perubahan data master, dan perubahan
-akun tercatat di **Jejak Aktivitas** (waktu UTC).
+Pendaftaran mandiri (**Ajukan Akun**) hanya berupa permintaan; akun aktif setelah Owner menyetujui
+dan memilih peran (Kepala/Petugas). Owner bisa membuat akun langsung, Kepala hanya bisa membuat
+akun Petugas. Menu sidebar menyesuaikan peran secara otomatis; aksi di luar izin ditolak oleh
+lapisan database dan dicatat sebagai "Akses ditolak" di **Jejak Aktivitas** (waktu UTC). Setiap
+pembuatan/konfirmasi/pembatalan booking, perubahan data master, perubahan akun, dan perubahan sandi
+juga tercatat. Setiap pengguna dapat mengganti sandinya sendiri lewat menu **Ganti sandi** di sidebar.
 
 ## Dasbor & laporan (P13)
 Menu **Dasbor & Laporan** menampilkan indikator periode terpilih (total booking, pendapatan booking
@@ -49,21 +58,26 @@ ADMIN_USERNAME = "username_admin"
 ADMIN_PASSWORD = "password_admin_minimal_8_karakter"
 ```
 
-Salin connection string PostgreSQL dari pengaturan database Supabase. Setelah rahasia tersebut tersedia, aplikasi membuat tabel dan akun admin awal secara otomatis. Pendaftaran admin dinonaktifkan saat menggunakan PostgreSQL dan data contoh tidak dimasukkan.
+Salin connection string PostgreSQL dari pengaturan database Supabase. Setelah rahasia tersebut
+tersedia, aplikasi membuat tabel dan akun awal dari `ADMIN_USERNAME`/`ADMIN_PASSWORD` sebagai
+**Owner**. Pendaftaran mandiri di server hanya berupa permintaan yang harus disetujui Owner, dan
+data contoh tidak dimasukkan. Database lama (peran Admin/Kasir) dimigrasikan otomatis: Admin →
+Kepala, Kasir → Petugas, dan satu akun ditetapkan menjadi Owner.
 
 ## Alur demo UAS (P15)
 Menu **Uji & Demo → Siapkan Demo** menampilkan checklist kesiapan demo (akun, paket, slot, booking,
-nota, pendapatan, jejak) dan tombol *Siapkan / Lengkapi Data Demo* yang mengisi paket, slot, serta
-tiga booking contoh (Menunggu, Dikonfirmasi, Selesai) secara aman dan idempoten — tidak menggandakan
-data bila ditekan ulang. Setelah checklist hijau, jalankan alur demo:
+nota, pendapatan, jejak, permintaan akun) dan tombol *Siapkan / Lengkapi Data Demo* yang mengisi
+paket, slot, serta tiga booking contoh (Menunggu, Dikonfirmasi, Selesai) secara aman dan idempoten —
+tidak menggandakan data bila ditekan ulang. Setelah checklist hijau, jalankan alur demo:
 
-1. Login sebagai Admin.
-2. Data master: tambah pelanggan dan paket foto di menu masing-masing.
-3. Transaksi: buat slot, lalu catat booking (Simpan & Konfirmasi → nota antrean terbit).
-4. Laporan: buka Dasbor & Laporan, pilih periode, unduh CSV.
-5. Hak akses: buat akun Kasir di Akses & Jejak, login sebagai Kasir untuk menunjukkan menu terbatas
-   dan penolakan aksi tanpa izin, lalu cek Jejak Aktivitas sebagai Admin.
-6. Uji: buka Uji & Demo → Uji Aplikasi, jalankan uji, lalu catat hasilnya.
+1. Ajukan akun baru dari halaman login, lalu login sebagai Owner dan setujui permintaan itu.
+2. Login sebagai Kepala untuk operasional harian.
+3. Data master: tambah pelanggan dan paket foto di menu masing-masing.
+4. Transaksi: buat slot, lalu catat booking (Simpan & Konfirmasi → nota antrean terbit).
+5. Laporan: buka Dasbor & Laporan sebagai Owner/Kepala, pilih periode, unduh CSV.
+6. Hak akses: login sebagai Petugas untuk menunjukkan menu terbatas dan penolakan pembatalan
+   transaksi, lalu cek Jejak Aktivitas sebagai Owner.
+7. Uji: buka Uji & Demo → Uji Aplikasi sebagai Kepala, jalankan uji, lalu catat hasilnya.
 
 ## Struktur
 - app.py        : tampilan (Streamlit)

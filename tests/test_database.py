@@ -22,17 +22,29 @@ class KlikStudioDatabaseTest(unittest.TestCase):
         dbx.DB_PATH = Path(self.tmp.name) / "uji.db"
         dbx.init_db(seed_contoh=False)
 
-        ok, msg = dbx.daftar_admin("admin_uji", "rahasia123")
+        ok, msg = dbx.daftar_admin("owner_uji", "rahasia123")
         self.assertTrue(ok, msg)
-        self.admin = dbx.autentikasi_admin("admin_uji", "rahasia123")
-        self.assertIsNotNone(self.admin)
-        self.assertEqual(self.admin["peran"], "Admin")
+        self.owner = dbx.autentikasi_admin("owner_uji", "rahasia123")
+        self.assertIsNotNone(self.owner)
+        self.assertEqual(self.owner["peran"], "Owner")
+        self.assertEqual(self.owner["status_akun"], "Aktif")
 
-        ok, msg = dbx.simpan_akun("kasir_uji", "rahasia123", "Kasir", aktor=self.admin)
+        ok, msg = dbx.daftar_admin("kepala_uji", "rahasia123")
         self.assertTrue(ok, msg)
-        self.kasir = dbx.autentikasi_admin("kasir_uji", "rahasia123")
+        pending = dbx.autentikasi_admin("kepala_uji", "rahasia123")
+        self.assertEqual(pending["status_akun"], "Menunggu")
+        ok, msg = dbx.setujui_akun(pending["id_admin"], "Kepala", aktor=self.owner)
+        self.assertTrue(ok, msg)
+        self.admin = dbx.autentikasi_admin("kepala_uji", "rahasia123")
+        self.assertIsNotNone(self.admin)
+        self.assertEqual(self.admin["peran"], "Kepala")
+        self.assertEqual(self.admin["status_akun"], "Aktif")
+
+        ok, msg = dbx.simpan_akun("petugas_uji", "rahasia123", "Petugas", aktor=self.admin)
+        self.assertTrue(ok, msg)
+        self.kasir = dbx.autentikasi_admin("petugas_uji", "rahasia123")
         self.assertIsNotNone(self.kasir)
-        self.assertEqual(self.kasir["peran"], "Kasir")
+        self.assertEqual(self.kasir["peran"], "Petugas")
 
     def _paket(self):
         return dbx.rows("SELECT * FROM paket_foto ORDER BY durasi_sesi")[0]
@@ -45,10 +57,10 @@ class KlikStudioDatabaseTest(unittest.TestCase):
         return dbx.slot_tersedia("2026-12-10", 30)
 
     def test_password_dihash_dan_login_menolak_sandi_salah(self):
-        row = dbx.one("SELECT password_admin FROM admin WHERE username=?", ("admin_uji",))
+        row = dbx.one("SELECT password_admin FROM admin WHERE username=?", ("owner_uji",))
         self.assertTrue(row["password_admin"].startswith("pbkdf2_sha256$"))
         self.assertNotIn("rahasia123", row["password_admin"])
-        self.assertIsNone(dbx.autentikasi_admin("admin_uji", "sandi_salah"))
+        self.assertIsNone(dbx.autentikasi_admin("owner_uji", "sandi_salah"))
 
     def test_slot_otomatis_dan_slot_manual_bertabrakan(self):
         slots = self._slots()
@@ -92,7 +104,7 @@ class KlikStudioDatabaseTest(unittest.TestCase):
         ok, msg, idb = dbx.simpan_booking("Dimas", "081234567802", paket["id_paket"],
                                           slots[1]["id_jadwal"], True, aktor=self.kasir)
         self.assertTrue(ok, msg)
-        ok, msg = dbx.ubah_status(idb, "Dibatalkan", aktor=self.kasir)
+        ok, msg = dbx.ubah_status(idb, "Dibatalkan", aktor=self.admin)
         self.assertTrue(ok, msg)
         sisa = [s["id_jadwal"] for s in dbx.slot_tersedia("2026-12-10", paket["durasi_sesi"])]
         self.assertIn(slots[1]["id_jadwal"], sisa)
@@ -103,11 +115,11 @@ class KlikStudioDatabaseTest(unittest.TestCase):
         self.assertIn("Ditolak", msg)
         ok, msg = dbx.simpan_pelanggan("Budi", "081234567899", aktor=self.kasir)
         self.assertFalse(ok)
-        ok, msg = dbx.simpan_akun("akun_lagi", "rahasia123", "Kasir", aktor=self.kasir)
+        ok, msg = dbx.simpan_akun("akun_lagi", "rahasia123", "Petugas", aktor=self.kasir)
         self.assertFalse(ok)
 
         jejak = dbx.list_jejak(50)
-        self.assertTrue(any(j["aksi"] == "Akses ditolak" and j["username"] == "kasir_uji"
+        self.assertTrue(any(j["aksi"] == "Akses ditolak" and j["username"] == "petugas_uji"
                             for j in jejak))
 
         slots = self._slots()
@@ -116,8 +128,83 @@ class KlikStudioDatabaseTest(unittest.TestCase):
                                         slots[2]["id_jadwal"], True, aktor=self.kasir)
         self.assertTrue(ok, msg)
         jejak = dbx.list_jejak(50)
-        self.assertTrue(any(j["aksi"] == "Booking dibuat" and j["username"] == "kasir_uji"
+        self.assertTrue(any(j["aksi"] == "Booking dibuat" and j["username"] == "petugas_uji"
                             for j in jejak))
+
+    def test_petugas_tidak_boleh_membatalkan_hanya_kepala(self):
+        slots = self._slots()
+        paket = self._paket()
+        ok, msg, idb = dbx.simpan_booking("Tina", "081234567804", paket["id_paket"],
+                                          slots[0]["id_jadwal"], True, aktor=self.kasir)
+        self.assertTrue(ok, msg)
+
+        ok, msg = dbx.ubah_status(idb, "Dibatalkan", aktor=self.kasir)
+        self.assertFalse(ok)
+        self.assertIn("Ditolak", msg)
+        self.assertEqual(dbx.get_booking(idb)["status_booking"], "Dikonfirmasi")
+        sisa = [s["id_jadwal"] for s in dbx.slot_tersedia("2026-12-10", paket["durasi_sesi"])]
+        self.assertNotIn(slots[0]["id_jadwal"], sisa)
+
+        ok, msg = dbx.ubah_status(idb, "Dibatalkan", aktor=self.admin)
+        self.assertTrue(ok, msg)
+        self.assertEqual(dbx.get_booking(idb)["status_booking"], "Dibatalkan")
+
+    def test_pendaftar_menunggu_persetujuan_owner(self):
+        ok, msg = dbx.daftar_admin("calon_kepala", "rahasia123")
+        self.assertTrue(ok, msg)
+        calon = dbx.autentikasi_admin("calon_kepala", "rahasia123")
+        self.assertEqual(calon["status_akun"], "Menunggu")
+        self.assertEqual(calon["peran"], "Petugas")
+
+        ok, msg = dbx.setujui_akun(calon["id_admin"], "Kepala", aktor=self.admin)
+        self.assertFalse(ok)
+        self.assertIn("Ditolak", msg)
+
+        ok, msg = dbx.setujui_akun(calon["id_admin"], "Kepala", aktor=self.owner)
+        self.assertTrue(ok, msg)
+        aktif = dbx.autentikasi_admin("calon_kepala", "rahasia123")
+        self.assertEqual(aktif["status_akun"], "Aktif")
+        self.assertEqual(aktif["peran"], "Kepala")
+
+        ok, msg = dbx.daftar_admin("calon_ditolak", "rahasia123")
+        self.assertTrue(ok, msg)
+        ditolak = dbx.autentikasi_admin("calon_ditolak", "rahasia123")
+        ok, msg = dbx.tolak_akun(ditolak["id_admin"], aktor=self.owner)
+        self.assertTrue(ok, msg)
+        self.assertIsNone(dbx.autentikasi_admin("calon_ditolak", "rahasia123"))
+
+    def test_ganti_sandi_dan_kelola_akun_owner(self):
+        ok, msg = dbx.ganti_sandi(self.kasir, "sandi_salah", "sandibaru123")
+        self.assertFalse(ok)
+        ok, msg = dbx.ganti_sandi(self.kasir, "rahasia123", "sandibaru123")
+        self.assertTrue(ok, msg)
+        self.assertIsNone(dbx.autentikasi_admin("petugas_uji", "rahasia123"))
+        self.assertIsNotNone(dbx.autentikasi_admin("petugas_uji", "sandibaru123"))
+
+        ok, msg = dbx.ubah_peran(self.kasir["id_admin"], "Kepala", aktor=self.kasir)
+        self.assertFalse(ok)
+        ok, msg = dbx.ubah_peran(self.kasir["id_admin"], "Kepala", aktor=self.owner)
+        self.assertTrue(ok, msg)
+        self.assertEqual(dbx.autentikasi_admin("petugas_uji", "sandibaru123")["peran"], "Kepala")
+
+        ok, msg = dbx.hapus_akun(self.owner["id_admin"], aktor=self.owner)
+        self.assertFalse(ok)
+        ok, msg = dbx.simpan_akun("petugas_baru", "rahasia123", "Petugas", aktor=self.owner)
+        self.assertTrue(ok, msg)
+        baru = dbx.autentikasi_admin("petugas_baru", "rahasia123")
+        ok, msg = dbx.hapus_akun(baru["id_admin"], aktor=self.admin)
+        self.assertFalse(ok)
+        ok, msg = dbx.hapus_akun(baru["id_admin"], aktor=self.owner)
+        self.assertTrue(ok, msg)
+        self.assertIsNone(dbx.autentikasi_admin("petugas_baru", "rahasia123"))
+
+        slots = self._slots()
+        paket = self._paket()
+        dbx.simpan_booking("Joko", "081234567805", paket["id_paket"],
+                           slots[0]["id_jadwal"], True, aktor=self.kasir)
+        ok, msg = dbx.hapus_akun(self.kasir["id_admin"], aktor=self.owner)
+        self.assertFalse(ok)
+        self.assertIn("booking", msg)
 
     def test_rekap_periode_cocok_dengan_transaksi(self):
         slots = self._slots()
@@ -153,8 +240,8 @@ class KlikStudioDatabaseTest(unittest.TestCase):
 
         dbx.DB_PATH = legacy
         dbx.init_db(seed_contoh=False)
-        akun = dbx.rows("SELECT username, role FROM admin")
-        self.assertEqual(akun, [{"username": "lama", "role": "Admin"}])
+        akun = dbx.rows("SELECT username, role, status_akun FROM admin")
+        self.assertEqual(akun, [{"username": "lama", "role": "Owner", "status_akun": "Aktif"}])
 
     def test_siapkan_demo_lengkap_idempoten_dan_kasir_ditolak(self):
         ok, msg, _ = dbx.siapkan_demo(aktor=self.kasir)
