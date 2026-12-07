@@ -36,12 +36,27 @@ BULAN = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli",
          "Agustus", "September", "Oktober", "November", "Desember"]
 HARI = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
 
+PERAN_LIST = ["Admin", "Kasir"]
+IZIN_PERAN = {
+    "Admin": {"studio", "pelanggan", "booking", "nota", "laporan", "akun"},
+    "Kasir": {"booking", "nota"},
+}
+LABEL_IZIN = {
+    "studio": "Kelola studio (slot & paket)",
+    "pelanggan": "Kelola data pelanggan",
+    "booking": "Catat & ubah booking",
+    "nota": "Lihat & unduh nota",
+    "laporan": "Dasbor & laporan",
+    "akun": "Kelola akun & jejak audit",
+}
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS admin (
     id_admin       INTEGER PRIMARY KEY AUTOINCREMENT,
     username       TEXT NOT NULL UNIQUE,
     password_admin TEXT NOT NULL,
-    nama           TEXT
+    nama           TEXT,
+    role           TEXT NOT NULL DEFAULT 'Admin'
 );
 CREATE TABLE IF NOT EXISTS pelanggan (
     id_pelanggan   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -84,6 +99,15 @@ CREATE TABLE IF NOT EXISTS nota_antrean (
 CREATE TABLE IF NOT EXISTS pengaturan (
     kunci TEXT PRIMARY KEY,
     nilai TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id_log   INTEGER PRIMARY KEY AUTOINCREMENT,
+    waktu    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    id_admin INTEGER,
+    username TEXT NOT NULL,
+    peran    TEXT NOT NULL,
+    aksi     TEXT NOT NULL,
+    detail   TEXT
 );
 """
 
@@ -155,11 +179,12 @@ def verify_password(password: str, stored: str) -> bool:
 
 def autentikasi_admin(username: str, password: str):
     username = (username or "").strip()
-    admin = one("SELECT id_admin, username, nama, password_admin FROM admin "
+    admin = one("SELECT id_admin, username, nama, password_admin, role FROM admin "
                 "WHERE username=? COLLATE NOCASE", (username,))
     if not admin or not verify_password(password or "", admin["password_admin"]):
         return None
-    return {"id_admin": admin["id_admin"], "username": admin["username"], "nama": admin["nama"]}
+    return {"id_admin": admin["id_admin"], "username": admin["username"],
+            "nama": admin["nama"], "peran": admin["role"] or "Admin"}
 
 
 def daftar_admin(username: str, password: str):
@@ -278,6 +303,80 @@ def one(sql, params=()):
     return r[0] if r else None
 
 
+# ------------------------------------------------------------------ izin & jejak
+def boleh(peran: str, izin: str) -> bool:
+    return izin in IZIN_PERAN.get((peran or "").strip(), set())
+
+
+def catat_jejak(con, aktor, aksi: str, detail: str = ""):
+    if not aktor:
+        return
+    con.execute("INSERT INTO audit_log (id_admin, username, peran, aksi, detail) VALUES (?,?,?,?,?)",
+                (aktor.get("id_admin"), aktor.get("username") or "-",
+                 aktor.get("peran") or "-", aksi, detail))
+
+
+def _izin_ditolak(aktor, izin: str, aksi: str) -> str:
+    peran = (aktor or {}).get("peran") or "-"
+    msg = f"Ditolak: peran {peran} tidak punya izin {izin}."
+    with db() as con:
+        catat_jejak(con, aktor, "Akses ditolak", f"{aksi} · {msg}")
+    return msg
+
+
+def _kolom_tabel(con, tabel: str) -> set:
+    if is_postgres():
+        return {r[0] for r in con.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name=?",
+            (tabel,)).fetchall()}
+    return {r[1] for r in con.execute(f"PRAGMA table_info({tabel})").fetchall()}
+
+
+def list_akun():
+    return rows("SELECT id_admin, username, nama, role FROM admin ORDER BY role, username")
+
+
+def simpan_akun(username: str, password: str, peran: str, aktor=None):
+    if aktor is not None and not boleh(aktor.get("peran"), "akun"):
+        return False, _izin_ditolak(aktor, "akun", "Tambah akun")
+    if peran not in PERAN_LIST:
+        return False, "Peran tidak dikenal."
+    ok, msg = daftar_admin(username, password)
+    if not ok:
+        return False, msg
+    with db() as con:
+        con.execute("UPDATE admin SET role=? WHERE username=? COLLATE NOCASE",
+                    (peran, username.strip()))
+        catat_jejak(con, aktor, "Akun dibuat", f"{username.strip()} · peran {peran}")
+    return True, f"Akun {username.strip()} dibuat dengan peran {peran}."
+
+
+def ubah_peran(id_admin: int, peran: str, aktor=None):
+    if aktor is not None and not boleh(aktor.get("peran"), "akun"):
+        return False, _izin_ditolak(aktor, "akun", "Ubah peran")
+    if peran not in PERAN_LIST:
+        return False, "Peran tidak dikenal."
+    if aktor and id_admin == aktor.get("id_admin"):
+        return False, "Peran akun sendiri tidak bisa diubah."
+    with db() as con:
+        a = con.execute("SELECT username, role FROM admin WHERE id_admin=?", (id_admin,)).fetchone()
+        if not a:
+            return False, "Akun tidak ditemukan."
+        if a["role"] == peran:
+            return False, f"Akun sudah berperan {peran}."
+        if a["role"] == "Admin":
+            jumlah_admin = con.execute("SELECT COUNT(*) FROM admin WHERE role='Admin'").fetchone()[0]
+            if jumlah_admin <= 1:
+                return False, "Minimal harus ada satu akun Admin."
+        con.execute("UPDATE admin SET role=? WHERE id_admin=?", (peran, id_admin))
+        catat_jejak(con, aktor, "Peran diubah", f"{a['username']}: {a['role']} → {peran}")
+    return True, f"Peran {a['username']} sekarang {peran}."
+
+
+def list_jejak(batas: int = 200):
+    return rows("SELECT * FROM audit_log ORDER BY id_log DESC LIMIT ?", (int(batas),))
+
+
 # ------------------------------------------------------------------ pengaturan
 DEFAULT_SETTINGS = {"buka": "09:00", "tutup": "17:00", "durasi": "60", "jeda": "15"}
 
@@ -295,8 +394,15 @@ def save_settings(buka: str, tutup: str, durasi: int, jeda: int):
             con.execute("INSERT OR REPLACE INTO pengaturan (kunci, nilai) VALUES (?,?)", (k, str(v)))
 
 
+def _id_admin_untuk(con, aktor=None):
+    if aktor and aktor.get("id_admin"):
+        return int(aktor["id_admin"])
+    r = con.execute("SELECT id_admin FROM admin ORDER BY id_admin LIMIT 1").fetchone()
+    return r[0] if r else None
+
+
 # ------------------------------------------------------------------ slot
-def buat_slot(con, tanggal: str, buka: int, tutup: int, durasi: int, jeda: int):
+def buat_slot(con, tanggal: str, buka: int, tutup: int, durasi: int, jeda: int, id_admin: int):
     """Bentuk slot dari jam operasional. Slot yang beririsan dengan slot lama dilewati."""
     ada = [(to_min(r["jam_mulai"]), to_min(r["jam_selesai"])) for r in con.execute(
         "SELECT jam_mulai, jam_selesai FROM jadwal_studio WHERE tanggal=?", (tanggal,))]
@@ -308,31 +414,40 @@ def buat_slot(con, tanggal: str, buka: int, tutup: int, durasi: int, jeda: int):
             dilewati += 1
         else:
             con.execute("INSERT INTO jadwal_studio (tanggal, jam_mulai, jam_selesai, id_admin) "
-                        "VALUES (?,?,?,1)", (tanggal, to_hhmm(mulai), to_hhmm(selesai)))
+                        "VALUES (?,?,?,?)", (tanggal, to_hhmm(mulai), to_hhmm(selesai), id_admin))
             ada.append((mulai, selesai))
             dibuat += 1
         mulai = selesai + jeda
     return dibuat, dilewati
 
 
-def buat_slot_rentang(tgl_awal: date, tgl_akhir: date, buka: str, tutup: str, durasi: int, jeda: int):
+def buat_slot_rentang(tgl_awal: date, tgl_akhir: date, buka: str, tutup: str, durasi: int, jeda: int, aktor=None):
+    if aktor is not None and not boleh(aktor.get("peran"), "studio"):
+        return False, _izin_ditolak(aktor, "studio", "Buat slot otomatis"), 0, 0
     if to_min(tutup) <= to_min(buka):
         return False, "Jam tutup harus lebih besar dari jam buka.", 0, 0
     if (tgl_akhir - tgl_awal).days > 62:
         return False, "Rentang tanggal maksimal 63 hari.", 0, 0
     total_dibuat = total_lewat = 0
     with db() as con:
+        id_admin = _id_admin_untuk(con, aktor)
+        if not id_admin:
+            return False, "Belum ada akun admin. Daftarkan akun dulu.", 0, 0
         d = tgl_awal
         while d <= tgl_akhir:
-            a, b = buat_slot(con, d.isoformat(), to_min(buka), to_min(tutup), durasi, jeda)
+            a, b = buat_slot(con, d.isoformat(), to_min(buka), to_min(tutup), durasi, jeda, id_admin)
             total_dibuat += a
             total_lewat += b
             d += timedelta(days=1)
+        catat_jejak(con, aktor, "Slot dibuat",
+                    f"{total_dibuat} slot · {tgl_awal.isoformat()} s/d {tgl_akhir.isoformat()}")
     save_settings(buka, tutup, durasi, jeda)
     return True, "ok", total_dibuat, total_lewat
 
 
-def tambah_slot_manual(tanggal: str, mulai: str, selesai: str):
+def tambah_slot_manual(tanggal: str, mulai: str, selesai: str, aktor=None):
+    if aktor is not None and not boleh(aktor.get("peran"), "studio"):
+        return False, _izin_ditolak(aktor, "studio", "Tambah slot manual")
     if to_min(selesai) <= to_min(mulai):
         return False, "Jam selesai harus lebih besar dari jam mulai."
     with db() as con:
@@ -340,12 +455,18 @@ def tambah_slot_manual(tanggal: str, mulai: str, selesai: str):
             if overlap(to_min(mulai), to_min(selesai), to_min(r["jam_mulai"]), to_min(r["jam_selesai"])):
                 return False, (f"Ditolak: bertabrakan dengan slot {fmt_jam(r['jam_mulai'])}-"
                                f"{fmt_jam(r['jam_selesai'])} pada tanggal yang sama.")
-        con.execute("INSERT INTO jadwal_studio (tanggal, jam_mulai, jam_selesai, id_admin) VALUES (?,?,?,1)",
-                    (tanggal, mulai, selesai))
+        id_admin = _id_admin_untuk(con, aktor)
+        if not id_admin:
+            return False, "Belum ada akun admin. Daftarkan akun dulu."
+        con.execute("INSERT INTO jadwal_studio (tanggal, jam_mulai, jam_selesai, id_admin) VALUES (?,?,?,?)",
+                    (tanggal, mulai, selesai, id_admin))
+        catat_jejak(con, aktor, "Slot manual ditambah", f"{tanggal} {mulai}-{selesai}")
     return True, "Slot manual ditambahkan."
 
 
-def toggle_slot(id_jadwal: int):
+def toggle_slot(id_jadwal: int, aktor=None):
+    if aktor is not None and not boleh(aktor.get("peran"), "studio"):
+        return False, _izin_ditolak(aktor, "studio", "Ubah status slot")
     with db() as con:
         s = con.execute("SELECT status_jadwal FROM jadwal_studio WHERE id_jadwal=?", (id_jadwal,)).fetchone()
         if not s:
@@ -354,23 +475,32 @@ def toggle_slot(id_jadwal: int):
             return False, "Slot sedang terpesan. Batalkan booking-nya dulu."
         baru = "Nonaktif" if s[0] == "Tersedia" else "Tersedia"
         con.execute("UPDATE jadwal_studio SET status_jadwal=? WHERE id_jadwal=?", (baru, id_jadwal))
+        catat_jejak(con, aktor, "Status slot diubah", f"slot #{id_jadwal} → {baru}")
     return True, f"Slot sekarang berstatus {baru}."
 
 
-def hapus_slot(id_jadwal: int):
+def hapus_slot(id_jadwal: int, aktor=None):
+    if aktor is not None and not boleh(aktor.get("peran"), "studio"):
+        return False, _izin_ditolak(aktor, "studio", "Hapus slot")
     with db() as con:
         if con.execute("SELECT 1 FROM booking WHERE id_jadwal=?", (id_jadwal,)).fetchone():
             return False, "Slot punya riwayat booking, tidak bisa dihapus. Nonaktifkan saja."
         con.execute("DELETE FROM jadwal_studio WHERE id_jadwal=?", (id_jadwal,))
+        catat_jejak(con, aktor, "Slot dihapus", f"slot #{id_jadwal}")
     return True, "Slot dihapus."
 
 
-def set_tanggal(tanggal: str, buka: bool):
+def set_tanggal(tanggal: str, buka: bool, aktor=None):
     """Buka / tutup satu tanggal sekaligus (slot terpesan tidak disentuh)."""
+    if aktor is not None and not boleh(aktor.get("peran"), "studio"):
+        _izin_ditolak(aktor, "studio", "Buka/tutup tanggal")
+        return 0
     dari, ke = ("Nonaktif", "Tersedia") if buka else ("Tersedia", "Nonaktif")
     with db() as con:
         cur = con.execute("UPDATE jadwal_studio SET status_jadwal=? WHERE tanggal=? AND status_jadwal=?",
                           (ke, tanggal, dari))
+        catat_jejak(con, aktor, "Tanggal dibuka" if buka else "Tanggal ditutup",
+                    f"{tanggal} · {cur.rowcount} slot")
     return cur.rowcount
 
 
@@ -445,7 +575,9 @@ def list_pelanggan(cari: str = ""):
     return rows(sql + " GROUP BY p.id_pelanggan ORDER BY p.nama_pelanggan COLLATE NOCASE", params)
 
 
-def simpan_pelanggan(nama: str, telepon: str, id_pelanggan: int = None):
+def simpan_pelanggan(nama: str, telepon: str, id_pelanggan: int = None, aktor=None):
+    if aktor is not None and not boleh(aktor.get("peran"), "pelanggan"):
+        return False, _izin_ditolak(aktor, "pelanggan", "Simpan pelanggan")
     nama, telepon = (nama or "").strip(), norm_phone(telepon)
     err = _validasi_pelanggan(nama, telepon)
     if err:
@@ -461,17 +593,26 @@ def simpan_pelanggan(nama: str, telepon: str, id_pelanggan: int = None):
                 return False, "Pelanggan tidak ditemukan."
             con.execute("UPDATE pelanggan SET nama_pelanggan=?, no_telepon=? WHERE id_pelanggan=?",
                         (nama, telepon, id_pelanggan))
+            catat_jejak(con, aktor, "Pelanggan diubah", f"{nama} · {telepon}")
             return True, "Data pelanggan diperbarui."
         con.execute("INSERT INTO pelanggan (nama_pelanggan, no_telepon) VALUES (?,?)",
                     (nama, telepon))
+        catat_jejak(con, aktor, "Pelanggan ditambah", f"{nama} · {telepon}")
     return True, "Pelanggan ditambahkan."
 
 
-def hapus_pelanggan(id_pelanggan: int):
+def hapus_pelanggan(id_pelanggan: int, aktor=None):
+    if aktor is not None and not boleh(aktor.get("peran"), "pelanggan"):
+        return False, _izin_ditolak(aktor, "pelanggan", "Hapus pelanggan")
     with db() as con:
         if con.execute("SELECT 1 FROM booking WHERE id_pelanggan=?", (id_pelanggan,)).fetchone():
             return False, "Pelanggan punya riwayat booking, tidak bisa dihapus."
+        p = con.execute("SELECT nama_pelanggan FROM pelanggan WHERE id_pelanggan=?",
+                        (id_pelanggan,)).fetchone()
+        if not p:
+            return False, "Pelanggan tidak ditemukan."
         con.execute("DELETE FROM pelanggan WHERE id_pelanggan=?", (id_pelanggan,))
+        catat_jejak(con, aktor, "Pelanggan dihapus", p[0])
     return True, "Pelanggan dihapus."
 
 
@@ -508,7 +649,9 @@ def nota_txt(b: dict) -> str:
 
 
 # ------------------------------------------------------------------ booking
-def simpan_booking(nama: str, telepon: str, id_paket: int, id_jadwal: int, konfirmasi: bool):
+def simpan_booking(nama: str, telepon: str, id_paket: int, id_jadwal: int, konfirmasi: bool, aktor=None):
+    if aktor is not None and not boleh(aktor.get("peran"), "booking"):
+        return False, _izin_ditolak(aktor, "booking", "Simpan booking"), None
     nama = (nama or "").strip()
     telepon = norm_phone(telepon)
     err = _validasi_pelanggan(nama, telepon)
@@ -526,19 +669,28 @@ def simpan_booking(nama: str, telepon: str, id_paket: int, id_jadwal: int, konfi
         if bentrok(con, id_jadwal):
             return False, "Ditolak: jadwal bertabrakan dengan booking lain.", None
         id_pel = _pelanggan_upsert(con, nama, telepon)
+        id_admin = _id_admin_untuk(con, aktor)
+        if not id_admin:
+            return False, "Belum ada akun admin. Daftarkan akun dulu.", None
         id_b = con.execute("INSERT INTO booking (id_admin, id_pelanggan, id_paket, id_jadwal, status_booking) "
-                           "VALUES (1,?,?,?, 'Menunggu') RETURNING id_booking",
-                           (id_pel, id_paket, id_jadwal)).fetchone()[0]
+                           "VALUES (?,?,?,?, 'Menunggu') RETURNING id_booking",
+                           (id_admin, id_pel, id_paket, id_jadwal)).fetchone()[0]
         con.execute("UPDATE jadwal_studio SET status_jadwal='Terpesan' WHERE id_jadwal=?", (id_jadwal,))
         if konfirmasi:
             terbitkan_nota(con, id_b)
             con.execute("UPDATE booking SET status_booking='Dikonfirmasi' WHERE id_booking=?", (id_b,))
+        catat_jejak(con, aktor, "Booking dibuat",
+                    f"#{id_b} {nama} · {paket['nama_paket']} · {slot['tanggal']} "
+                    f"{fmt_jam(slot['jam_mulai'])}-{fmt_jam(slot['jam_selesai'])} · "
+                    f"{'Dikonfirmasi' if konfirmasi else 'Menunggu'}")
     msg = "Booking disimpan & dikonfirmasi. Nota antrean terbit." if konfirmasi \
         else "Booking disimpan dengan status Menunggu (belum ada nota)."
     return True, msg, id_b
 
 
-def ubah_status(id_booking: int, baru: str):
+def ubah_status(id_booking: int, baru: str, aktor=None):
+    if aktor is not None and not boleh(aktor.get("peran"), "booking"):
+        return False, _izin_ditolak(aktor, "booking", "Ubah status booking")
     with db() as con:
         b = con.execute("SELECT * FROM booking WHERE id_booking=?", (id_booking,)).fetchone()
         if not b:
@@ -557,13 +709,22 @@ def ubah_status(id_booking: int, baru: str):
         if baru == "Dibatalkan":                      # pembatalan melepas slot
             con.execute("UPDATE jadwal_studio SET status_jadwal='Tersedia' WHERE id_jadwal=?", (b["id_jadwal"],))
         con.execute("UPDATE booking SET status_booking=? WHERE id_booking=?", (baru, id_booking))
+        nama = con.execute("SELECT nama_pelanggan FROM pelanggan WHERE id_pelanggan=?",
+                           (b["id_pelanggan"],)).fetchone()[0]
+        catat_jejak(con, aktor,
+                    {"Dikonfirmasi": "Booking dikonfirmasi",
+                     "Selesai": "Booking selesai",
+                     "Dibatalkan": "Booking dibatalkan"}[baru],
+                    f"#{id_booking} {nama} · {lama} → {baru}")
     pesan = {"Dikonfirmasi": "Booking dikonfirmasi, nota antrean diterbitkan.",
              "Selesai": "Booking ditandai Selesai.",
              "Dibatalkan": "Booking dibatalkan, slot dilepas dan bisa dipesan kembali."}
     return True, pesan[baru]
 
 
-def edit_booking(id_booking: int, nama: str, telepon: str, id_paket: int):
+def edit_booking(id_booking: int, nama: str, telepon: str, id_paket: int, aktor=None):
+    if aktor is not None and not boleh(aktor.get("peran"), "booking"):
+        return False, _izin_ditolak(aktor, "booking", "Ubah booking")
     nama, telepon = (nama or "").strip(), norm_phone(telepon)
     err = _validasi_pelanggan(nama, telepon)
     if err:
@@ -578,18 +739,24 @@ def edit_booking(id_booking: int, nama: str, telepon: str, id_paket: int):
         id_pel = _pelanggan_upsert(con, nama, telepon)
         con.execute("UPDATE booking SET id_pelanggan=?, id_paket=? WHERE id_booking=?",
                     (id_pel, id_paket, id_booking))
+        catat_jejak(con, aktor, "Booking diubah", f"#{id_booking} {nama} · paket #{id_paket}")
     return True, "Perubahan booking disimpan."
 
 
-def hapus_booking(id_booking: int):
+def hapus_booking(id_booking: int, aktor=None):
+    if aktor is not None and not boleh(aktor.get("peran"), "booking"):
+        return False, _izin_ditolak(aktor, "booking", "Hapus booking")
     with db() as con:
-        b = con.execute("SELECT id_jadwal FROM booking WHERE id_booking=?", (id_booking,)).fetchone()
+        b = con.execute("SELECT b.id_jadwal, p.nama_pelanggan FROM booking b "
+                        "JOIN pelanggan p ON p.id_pelanggan=b.id_pelanggan "
+                        "WHERE b.id_booking=?", (id_booking,)).fetchone()
         if not b:
             return False, "Booking tidak ditemukan."
         con.execute("DELETE FROM nota_antrean WHERE id_booking=?", (id_booking,))
         con.execute("DELETE FROM booking WHERE id_booking=?", (id_booking,))
         con.execute("UPDATE jadwal_studio SET status_jadwal='Tersedia' WHERE id_jadwal=? "
                     "AND status_jadwal='Terpesan'", (b["id_jadwal"],))
+        catat_jejak(con, aktor, "Booking dihapus", f"#{id_booking} {b['nama_pelanggan']}")
     return True, "Booking dihapus dan slot dilepas."
 
 
@@ -601,8 +768,32 @@ def list_booking(where: str = "", params=()):
     return rows(BOOKING_SQL + (" WHERE " + where if where else "") + " ORDER BY j.tanggal DESC, j.jam_mulai", params)
 
 
+def rekap_periode(awal: str, akhir: str) -> dict:
+    """Ringkasan transaksi per periode; pendapatan = total harga booking berstatus Selesai."""
+    data = list_booking("j.tanggal BETWEEN ? AND ?", (awal, akhir))
+    status = {s: 0 for s in STATUS_BOOKING}
+    per_paket = {}
+    for b in data:
+        status[b["status_booking"]] = status.get(b["status_booking"], 0) + 1
+        p = per_paket.setdefault(b["nama_paket"], {"jumlah": 0, "pendapatan": 0})
+        p["jumlah"] += 1
+        if b["status_booking"] == "Selesai":
+            p["pendapatan"] += b["harga"]
+    return {
+        "rows": data,
+        "status": status,
+        "total": len(data),
+        "pendapatan": sum(b["harga"] for b in data if b["status_booking"] == "Selesai"),
+        "potensi": sum(b["harga"] for b in data if b["status_booking"] == "Dikonfirmasi"),
+        "pelanggan_unik": len({b["id_pelanggan"] for b in data}),
+        "per_paket": sorted(per_paket.items(), key=lambda kv: (-kv[1]["jumlah"], kv[0])),
+    }
+
+
 # ------------------------------------------------------------------ paket foto
-def simpan_paket(nama: str, durasi: int, harga: int, id_paket: int = None):
+def simpan_paket(nama: str, durasi: int, harga: int, id_paket: int = None, aktor=None):
+    if aktor is not None and not boleh(aktor.get("peran"), "studio"):
+        return False, _izin_ditolak(aktor, "studio", "Simpan paket")
     nama = (nama or "").strip()
     if not nama:
         return False, "Nama paket wajib diisi."
@@ -610,17 +801,25 @@ def simpan_paket(nama: str, durasi: int, harga: int, id_paket: int = None):
         if id_paket:
             con.execute("UPDATE paket_foto SET nama_paket=?, durasi_sesi=?, harga=? WHERE id_paket=?",
                         (nama, durasi, harga, id_paket))
+            catat_jejak(con, aktor, "Paket diubah", f"{nama} · {durasi} mnt · {rupiah(harga)}")
             return True, "Paket diperbarui."
         con.execute("INSERT INTO paket_foto (nama_paket, durasi_sesi, harga) VALUES (?,?,?)",
                     (nama, durasi, harga))
+        catat_jejak(con, aktor, "Paket ditambah", f"{nama} · {durasi} mnt · {rupiah(harga)}")
     return True, "Paket ditambahkan."
 
 
-def hapus_paket(id_paket: int):
+def hapus_paket(id_paket: int, aktor=None):
+    if aktor is not None and not boleh(aktor.get("peran"), "studio"):
+        return False, _izin_ditolak(aktor, "studio", "Hapus paket")
     with db() as con:
         if con.execute("SELECT 1 FROM booking WHERE id_paket=?", (id_paket,)).fetchone():
             return False, "Paket sudah dipakai di booking, tidak bisa dihapus."
+        p = con.execute("SELECT nama_paket FROM paket_foto WHERE id_paket=?", (id_paket,)).fetchone()
+        if not p:
+            return False, "Paket tidak ditemukan."
         con.execute("DELETE FROM paket_foto WHERE id_paket=?", (id_paket,))
+        catat_jejak(con, aktor, "Paket dihapus", p[0])
     return True, "Paket dihapus."
 
 
@@ -635,6 +834,8 @@ def init_db(seed_contoh: bool = True):
                 "DEFAULT (CURRENT_TIMESTAMP::text)",
             )
         con.executescript(schema)
+        if "role" not in _kolom_tabel(con, "admin"):
+            con.execute("ALTER TABLE admin ADD COLUMN role TEXT NOT NULL DEFAULT 'Admin'")
         if con.execute("SELECT COUNT(*) FROM admin").fetchone()[0] == 0:
             if is_postgres():
                 username = os.environ.get("ADMIN_USERNAME", "").strip()
@@ -650,11 +851,13 @@ def init_db(seed_contoh: bool = True):
                             [("Paket Solo", 30, 150000), ("Paket Couple", 60, 300000),
                              ("Paket Family", 60, 450000)])
         if seed_contoh and con.execute("SELECT COUNT(*) FROM jadwal_studio").fetchone()[0] == 0:
-            cfg = DEFAULT_SETTINGS
-            hari_ini = date.today()
-            for i in range(7):
-                buat_slot(con, (hari_ini + timedelta(days=i)).isoformat(), to_min(cfg["buka"]),
-                          to_min(cfg["tutup"]), int(cfg["durasi"]), int(cfg["jeda"]))
+            id_seed = _id_admin_untuk(con)
+            if id_seed:
+                cfg = DEFAULT_SETTINGS
+                hari_ini = date.today()
+                for i in range(7):
+                    buat_slot(con, (hari_ini + timedelta(days=i)).isoformat(), to_min(cfg["buka"]),
+                              to_min(cfg["tutup"]), int(cfg["durasi"]), int(cfg["jeda"]), id_seed)
     if seed_contoh and not rows("SELECT 1 FROM booking LIMIT 1"):
         _seed_contoh()
 

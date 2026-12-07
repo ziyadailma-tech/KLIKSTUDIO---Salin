@@ -4,8 +4,10 @@ KlikStudio - Sistem Administrasi Booking Foto Studio
 Jalankan:  streamlit run app.py
 """
 import base64
+import csv
 import html
 import importlib
+import io
 import os
 from datetime import date, datetime, time
 from pathlib import Path
@@ -294,7 +296,10 @@ def rentang_tanggal(v):
 
 
 # ====================================================================== NAVIGASI & AUTENTIKASI
-MENU = ["🏠  Beranda", "🗓️  Kelola Studio", "👥  Data Pelanggan", "📝  Booking", "🎟️  Nota Antrean"]
+MENU = ["🏠  Beranda", "🗓️  Kelola Studio", "👥  Data Pelanggan", "📝  Booking", "🎟️  Nota Antrean",
+        "📊  Dasbor & Laporan", "🔐  Akses & Jejak"]
+MENU_IZIN = {MENU[0]: None, MENU[1]: "studio", MENU[2]: "pelanggan", MENU[3]: "booking",
+             MENU[4]: "nota", MENU[5]: "laporan", MENU[6]: "akun"}
 if "menu" not in st.session_state:
     st.session_state["menu"] = MENU[0]
 if "admin" not in st.session_state:
@@ -303,6 +308,11 @@ if "auth_mode" not in st.session_state:
     st.session_state["auth_mode"] = "Sign In"
 if "auth_choice" not in st.session_state:
     st.session_state["auth_choice"] = st.session_state["auth_mode"]
+
+
+def menu_tersedia(admin: dict):
+    return [m for m in MENU
+            if MENU_IZIN[m] is None or dbx.boleh(admin.get("peran"), MENU_IZIN[m])]
 
 
 def goto(m: str):
@@ -381,9 +391,13 @@ if not st.session_state.get("admin"):
 with st.sidebar:
     H(f'<div class="side-logo"><img src="{img_uri("logo_wordmark_transparent.png")}"></div>')
     admin = st.session_state["admin"]
-    H(f'<div class="side-admin"><span>LOGIN SEBAGAI</span><b>{esc(admin["nama"] or admin["username"])}</b></div>')
+    H(f'<div class="side-admin"><span>LOGIN SEBAGAI</span><b>{esc(admin["nama"] or admin["username"])}</b>'
+      f'<span style="margin-top:.35rem">PERAN · {esc(admin.get("peran") or "Admin")}</span></div>')
     H('<div class="side-nav-label">MENU UTAMA</div>')
-    st.radio("Menu", MENU, key="menu", label_visibility="collapsed")
+    opsi_menu = menu_tersedia(admin)
+    if st.session_state.get("menu") not in opsi_menu:
+        st.session_state["menu"] = opsi_menu[0]
+    st.radio("Menu", opsi_menu, key="menu", label_visibility="collapsed")
     if st.button("Logout", key="tombol_logout", use_container_width=True):
         st.session_state["admin"] = None
         st.session_state["auth_mode"] = "Sign In"
@@ -397,6 +411,7 @@ with st.sidebar:
 # ====================================================================== HALAMAN: BERANDA
 def page_beranda():
     today = date.today()
+    admin = st.session_state["admin"]
     H(f'''<div class="hero"><div class="hero-copy"><div class="eyebrow">Dashboard Admin</div>
         <h1>Selamat datang di KlikStudio 👋</h1>
         <p class="hero-date">{esc(dbx.hari_tgl_id(today))}</p>
@@ -418,10 +433,14 @@ def page_beranda():
           f'<div class="val">{n_slot}</div><div class="sub">slot berstatus Tersedia</div></div></div>')
 
     sect("Akses cepat", "Pintasan menu")
-    a, b, c = st.columns(3, gap="small")
-    a.button("➕  Booking Baru", on_click=goto, args=(MENU[2],), type="primary", key="qa1")
-    b.button("🗓️  Kelola Slot", on_click=goto, args=(MENU[1],), key="qa2")
-    c.button("🎟️  Lihat Nota", on_click=goto, args=(MENU[3],), key="qa3")
+    pintasan = [
+        ("➕  Booking Baru", MENU[3], "booking", "primary", "qa1"),
+        ("🗓️  Kelola Slot", MENU[1], "studio", "secondary", "qa2"),
+        ("🎟️  Lihat Nota", MENU[4], "nota", "secondary", "qa3"),
+    ]
+    tersedia = [p for p in pintasan if dbx.boleh(admin.get("peran"), p[2])]
+    for kolom, (label, target, _izin, tipe, key) in zip(st.columns(len(tersedia), gap="small"), tersedia):
+        kolom.button(label, on_click=goto, args=(target,), type=tipe, key=key)
 
     sect("Perlu segera diperhatikan", "Booking yang menunggu konfirmasi")
     if not menunggu:
@@ -433,11 +452,11 @@ def page_beranda():
                         f"📅 {tgl_id(bk['tanggal'])} · 🕘 {fmt_jam(bk['jam_mulai'])}-{fmt_jam(bk['jam_selesai'])}"
                         f" · 📞 {bk['no_telepon']}")
             if cb1.button("✅ Konfirmasi", key=f"dk_{bk['id_booking']}", type="primary"):
-                ok, msg = dbx.ubah_status(bk["id_booking"], "Dikonfirmasi")
+                ok, msg = dbx.ubah_status(bk["id_booking"], "Dikonfirmasi", aktor=admin)
                 flash("success" if ok else "error", msg)
                 st.rerun()
             if cb2.button("✖️ Batalkan", key=f"db_{bk['id_booking']}"):
-                ok, msg = dbx.ubah_status(bk["id_booking"], "Dibatalkan")
+                ok, msg = dbx.ubah_status(bk["id_booking"], "Dibatalkan", aktor=admin)
                 flash("success" if ok else "error", msg)
                 st.rerun()
 
@@ -488,7 +507,7 @@ def tab_slot():
             flash("warning", "Pilih tanggal dulu.")
         else:
             ok, msg, n, skip = dbx.buat_slot_rentang(a, b, buka.strftime("%H:%M"), tutup.strftime("%H:%M"),
-                                                      int(durasi), int(jeda))
+                                                      int(durasi), int(jeda), aktor=st.session_state["admin"])
             if ok:
                 extra = f" ({skip} slot dilewati karena sudah ada/beririsan)" if skip else ""
                 flash("success", f"{n} slot baru dibuat{extra}.")
@@ -513,11 +532,11 @@ def tab_slot():
         st.write("")
         b1, b2 = st.columns(2)
         if b1.button("🔒 Tutup tanggal ini (nonaktifkan semua slot kosong)", key="tutup_tgl"):
-            n = dbx.set_tanggal(tgl, buka=False)
+            n = dbx.set_tanggal(tgl, buka=False, aktor=st.session_state["admin"])
             flash("success", f"{n} slot dinonaktifkan.")
             st.rerun()
         if b2.button("🔓 Buka tanggal ini (aktifkan semua slot nonaktif)", key="buka_tgl"):
-            n = dbx.set_tanggal(tgl, buka=True)
+            n = dbx.set_tanggal(tgl, buka=True, aktor=st.session_state["admin"])
             flash("success", f"{n} slot diaktifkan.")
             st.rerun()
 
@@ -529,11 +548,11 @@ def tab_slot():
                                      for s in slots if s["id_jadwal"] == i))
             x1, x2 = st.columns(2)
             if x1.button("🔁 Aktif / Nonaktifkan", key="tg_slot"):
-                ok, msg = dbx.toggle_slot(pilih)
+                ok, msg = dbx.toggle_slot(pilih, aktor=st.session_state["admin"])
                 flash("success" if ok else "error", msg)
                 st.rerun()
             if x2.button("🗑️ Hapus slot", key="del_slot"):
-                ok, msg = dbx.hapus_slot(pilih)
+                ok, msg = dbx.hapus_slot(pilih, aktor=st.session_state["admin"])
                 flash("success" if ok else "error", msg)
                 st.rerun()
 
@@ -543,7 +562,8 @@ def tab_slot():
             jm = m1.time_input("Jam mulai", value=time(9, 0), step=900)
             js = m2.time_input("Jam selesai", value=time(10, 0), step=900)
             if st.form_submit_button("Tambah Slot", type="primary"):
-                ok, msg = dbx.tambah_slot_manual(tgl, jm.strftime("%H:%M"), js.strftime("%H:%M"))
+                ok, msg = dbx.tambah_slot_manual(tgl, jm.strftime("%H:%M"), js.strftime("%H:%M"),
+                                                 aktor=st.session_state["admin"])
                 flash("success" if ok else "error", msg)
                 st.rerun()
 
@@ -563,7 +583,7 @@ def tab_paket():
             durasi = st.number_input("Durasi sesi (menit)", min_value=15, max_value=300, value=60, step=15)
             harga = st.number_input("Harga (Rp)", min_value=0, value=250000, step=10000)
             if st.form_submit_button("Simpan Paket", type="primary"):
-                ok, msg = dbx.simpan_paket(nama, int(durasi), int(harga))
+                ok, msg = dbx.simpan_paket(nama, int(durasi), int(harga), aktor=st.session_state["admin"])
                 flash("success" if ok else "error", msg)
                 st.rerun()
     with c2:
@@ -579,11 +599,11 @@ def tab_paket():
                 h2 = st.number_input("Harga (Rp)", 0, value=p["harga"], step=10000, key=f"pk_h_{pid}")
                 e1, e2 = st.columns(2)
                 if e1.button("💾 Simpan", key=f"pk_s_{pid}", type="primary"):
-                    ok, msg = dbx.simpan_paket(n2, int(d2), int(h2), pid)
+                    ok, msg = dbx.simpan_paket(n2, int(d2), int(h2), pid, aktor=st.session_state["admin"])
                     flash("success" if ok else "error", msg)
                     st.rerun()
                 if e2.button("🗑️ Hapus", key=f"pk_x_{pid}"):
-                    ok, msg = dbx.hapus_paket(pid)
+                    ok, msg = dbx.hapus_paket(pid, aktor=st.session_state["admin"])
                     flash("success" if ok else "error", msg)
                     st.rerun()
 
@@ -617,7 +637,7 @@ def page_pelanggan():
             nama = st.text_input("Nama pelanggan", placeholder="contoh: Rina Amelia")
             telepon = st.text_input("Nomor telepon", placeholder="contoh: 081234567890")
             if st.form_submit_button("Simpan Pelanggan", type="primary"):
-                ok, msg = dbx.simpan_pelanggan(nama, telepon)
+                ok, msg = dbx.simpan_pelanggan(nama, telepon, aktor=st.session_state["admin"])
                 flash("success" if ok else "error", msg)
                 st.rerun()
     with c2:
@@ -634,11 +654,11 @@ def page_pelanggan():
                 tp = st.text_input("Nomor telepon", value=p["no_telepon"], key=f"pl_t_{pid}")
                 e1, e2 = st.columns(2)
                 if e1.button("💾 Simpan", key=f"pl_s_{pid}", type="primary"):
-                    ok, msg = dbx.simpan_pelanggan(n2, tp, pid)
+                    ok, msg = dbx.simpan_pelanggan(n2, tp, pid, aktor=st.session_state["admin"])
                     flash("success" if ok else "error", msg)
                     st.rerun()
                 if e2.button("🗑️ Hapus", key=f"pl_x_{pid}"):
-                    ok, msg = dbx.hapus_pelanggan(pid)
+                    ok, msg = dbx.hapus_pelanggan(pid, aktor=st.session_state["admin"])
                     flash("success" if ok else "error", msg)
                     st.rerun()
 
@@ -655,7 +675,8 @@ def cb_simpan(konfirmasi: bool):
     if not id_slot:
         flash("error", "Pilih slot yang tersedia dulu.")
         return
-    ok, msg, idb = dbx.simpan_booking(nama, telp, id_paket, id_slot, konfirmasi)
+    ok, msg, idb = dbx.simpan_booking(nama, telp, id_paket, id_slot, konfirmasi,
+                                      aktor=st.session_state["admin"])
     flash("success" if ok else "error", msg, idb if (ok and konfirmasi) else None)
     if ok:
         ss["bk_telp"] = ""
@@ -710,6 +731,7 @@ def tab_booking_baru():
 
 
 def tab_riwayat():
+    admin = st.session_state["admin"]
     semua = dbx.list_booking()
     f1, f2, f3 = st.columns([2, 2, 2], gap="medium")
     status_f = f1.multiselect("Filter status", dbx.STATUS_BOOKING, placeholder="Semua status")
@@ -748,7 +770,7 @@ def tab_riwayat():
         pilihan = [s for s in dbx.STATUS_BOOKING if s != b["status_booking"]]
         baru = s1.selectbox(f"Ubah status (saat ini: {b['status_booking']})", pilihan, key=f"st_{pid}_{b['status_booking']}")
         if s2.button("Terapkan", key=f"ap_{pid}", type="primary"):
-            ok, msg = dbx.ubah_status(pid, baru)
+            ok, msg = dbx.ubah_status(pid, baru, aktor=admin)
             flash("success" if ok else "error", msg)
             st.rerun()
         st.caption("Aturan: Menunggu → Dikonfirmasi → Selesai. Menunggu tidak boleh langsung Selesai. "
@@ -767,13 +789,13 @@ def tab_riwayat():
             ep = st.selectbox("Paket", list(pk), index=list(pk).index(b["id_paket"]), key=f"ep_{pid}",
                               format_func=lambda i: f"{pk[i]['nama_paket']} · {pk[i]['durasi_sesi']} mnt")
             if st.button("💾 Simpan perubahan", key=f"es_{pid}", type="primary"):
-                ok, msg = dbx.edit_booking(pid, en, et, ep)
+                ok, msg = dbx.edit_booking(pid, en, et, ep, aktor=admin)
                 flash("success" if ok else "error", msg)
                 st.rerun()
     with st.expander("🗑️ Hapus booking"):
         yakin = st.checkbox("Saya yakin ingin menghapus booking ini (nota ikut terhapus, slot dilepas).", key=f"hy_{pid}")
         if st.button("Hapus Booking", key=f"hx_{pid}", disabled=not yakin):
-            ok, msg = dbx.hapus_booking(pid)
+            ok, msg = dbx.hapus_booking(pid, aktor=admin)
             flash("success" if ok else "error", msg)
             st.rerun()
 
@@ -808,6 +830,144 @@ def page_nota():
         tampil_nota(bm[pid], key=f"nt_{pid}")
 
 
+# ====================================================================== HALAMAN: DASBOR & LAPORAN
+def kartu_metric(kelas: str, ikon: str, label: str, nilai: str, sub: str):
+    H(f'<div class="kcard metric {kelas}"><div class="ico">{ikon}</div><div><div class="lbl">{esc(label)}</div>'
+      f'<div class="val">{esc(nilai)}</div><div class="sub">{esc(sub)}</div></div></div>')
+
+
+def page_laporan():
+    judul("Dasbor & Laporan", "Indikator dan rekap transaksi per periode, lengkap dengan unduhan CSV.")
+    show_flash()
+    pilih = st.date_input("Periode laporan", value=(date.today().replace(day=1), date.today()),
+                          key="lap_periode")
+    awal, akhir = rentang_tanggal(pilih)
+    if not awal:
+        st.info("Pilih periode laporan dulu.")
+        return
+    r = dbx.rekap_periode(awal.isoformat(), akhir.isoformat())
+
+    c1, c2 = st.columns(2, gap="medium")
+    with c1:
+        kartu_metric("m-bronze", "📝", "Total Booking", str(r["total"]),
+                     f"{tgl_id(awal.isoformat())} – {tgl_id(akhir.isoformat())} · {r['pelanggan_unik']} pelanggan")
+    with c2:
+        kartu_metric("m-amber", "💰", "Pendapatan (Selesai)", rupiah(r["pendapatan"]),
+                     "Σ harga booking berstatus Selesai")
+    c3, c4 = st.columns(2, gap="medium")
+    with c3:
+        kartu_metric("m-bronze", "⏳", "Potensi (Dikonfirmasi)", rupiah(r["potensi"]),
+                     f"{r['status']['Dikonfirmasi']} booking menunggu pelaksanaan")
+    with c4:
+        kartu_metric("m-amber", "✖️", "Booking Dibatalkan", str(r["status"]["Dibatalkan"]),
+                     f"{r['status']['Menunggu']} booking masih Menunggu")
+
+    sect("Rekap per paket", "jumlah booking & pendapatan selesai")
+    tabel(["Paket", "Jumlah Booking", "Pendapatan (Selesai)"],
+          [[nama, v["jumlah"], rupiah(v["pendapatan"])] for nama, v in r["per_paket"]],
+          kosong="Tidak ada transaksi pada periode ini.")
+    if r["per_paket"]:
+        maks = max(v["jumlah"] for _, v in r["per_paket"])
+        baris_bar = ""
+        for nama_paket, v in r["per_paket"]:
+            lebar = int(v["jumlah"] / maks * 100)
+            baris_bar += (
+                f'<div style="margin:.5rem 0"><div style="display:flex;justify-content:space-between;'
+                f'font-size:.88rem"><span>{esc(nama_paket)}</span><b>{v["jumlah"]}</b></div>'
+                f'<div style="height:8px;background:var(--cream-2);border-radius:99px;overflow:hidden">'
+                f'<div style="height:100%;width:{lebar}%;background:var(--accent)"></div></div></div>')
+        H(f'<div class="kcard" style="padding:1rem 1.2rem">{baris_bar}</div>')
+
+    sect("Transaksi periode", f"{r['total']} baris · urut tanggal terbaru")
+    tabel(["ID", "Tanggal", "Jam", "Pelanggan", "Paket", "Status", "Harga"],
+          [[b["id_booking"], tgl_id(b["tanggal"]),
+            f"{fmt_jam(b['jam_mulai'])}-{fmt_jam(b['jam_selesai'])}",
+            b["nama_pelanggan"], b["nama_paket"], b["status_booking"], rupiah(b["harga"])]
+           for b in r["rows"]],
+          badge_cols=(5,), kosong="Tidak ada transaksi pada periode ini.")
+
+    buf = io.StringIO()
+    tulis = csv.writer(buf, delimiter=";")
+    tulis.writerow(["ID", "Tanggal", "Jam", "Pelanggan", "Telepon", "Paket", "Status", "Harga"])
+    for b in r["rows"]:
+        tulis.writerow([b["id_booking"], b["tanggal"], f"{b['jam_mulai']}-{b['jam_selesai']}",
+                        b["nama_pelanggan"], b["no_telepon"], b["nama_paket"],
+                        b["status_booking"], b["harga"]])
+    st.download_button("⬇️ Unduh Laporan CSV", buf.getvalue().encode("utf-8-sig"),
+                       file_name=f"laporan_{awal.isoformat()}_{akhir.isoformat()}.csv",
+                       mime="text/csv", key="dl_laporan")
+    st.caption(f"Cek konsistensi: {r['total']} baris transaksi · pendapatan Selesai {rupiah(r['pendapatan'])} "
+               f"= Σ kolom Harga pada baris berstatus Selesai.")
+
+
+# ====================================================================== HALAMAN: AKSES & JEJAK
+def page_akses():
+    judul("Akses & Jejak", "Kelola akun dan peran pengguna, lalu pantau siapa melakukan apa.")
+    show_flash()
+    aktor = st.session_state["admin"]
+    tab_akun, tab_izin, tab_jejak = st.tabs(["👤  Akun & Peran", "🔐  Matriks Izin", "🧾  Jejak Aktivitas"])
+
+    with tab_akun:
+        akun = dbx.list_akun()
+        tabel(["ID", "Username", "Nama", "Peran"],
+              [[a["id_admin"], a["username"], a["nama"] or "-", a["role"]] for a in akun])
+        kiri, kanan = st.columns(2, gap="large")
+        with kiri:
+            sect("Tambah akun")
+            with st.form("form_akun", clear_on_submit=True):
+                username = st.text_input("Username", max_chars=32, placeholder="contoh: kasir_studio")
+                password = st.text_input("Password", type="password", max_chars=128,
+                                         placeholder="minimal 8 karakter")
+                peran = st.selectbox("Peran", dbx.PERAN_LIST)
+                if st.form_submit_button("Buat Akun", type="primary"):
+                    ok, msg = dbx.simpan_akun(username, password, peran, aktor=aktor)
+                    flash("success" if ok else "error", msg)
+                    st.rerun()
+        with kanan:
+            sect("Ubah peran akun lain")
+            lain = [a for a in akun if a["id_admin"] != aktor["id_admin"]]
+            if not lain:
+                st.caption("Belum ada akun lain. Buat akun kasir lewat form di samping.")
+            else:
+                pid = st.selectbox("Akun", [a["id_admin"] for a in lain], key="akun_pilih",
+                                   format_func=lambda i: next(
+                                       f"{a['username']} · {a['role']}" for a in lain if a["id_admin"] == i))
+                peran_baru = st.selectbox("Peran baru", dbx.PERAN_LIST, key="akun_peran")
+                if st.button("Simpan Peran", type="primary", key="akun_simpan"):
+                    ok, msg = dbx.ubah_peran(pid, peran_baru, aktor=aktor)
+                    flash("success" if ok else "error", msg)
+                    st.rerun()
+            st.caption("Peran akun sendiri tidak bisa diubah, dan minimal satu akun harus tetap Admin.")
+
+    with tab_izin:
+        baris = [[label] + ["✅" if dbx.boleh(p, izin) else "—" for p in dbx.PERAN_LIST]
+                 for izin, label in dbx.LABEL_IZIN.items()]
+        tabel(["Izin"] + dbx.PERAN_LIST, baris)
+        st.caption("Menu sidebar otomatis mengikuti izin. Aksi di luar izin ditolak oleh sistem "
+                   "dan tetap tercatat di tab Jejak Aktivitas.")
+
+    with tab_jejak:
+        f1, f2 = st.columns([3, 1])
+        cari = f1.text_input("Cari jejak", placeholder="username, aksi, atau detail...", key="jejak_cari")
+        batas = f2.selectbox("Tampilkan", [50, 100, 200, 500], key="jejak_batas")
+        data = dbx.list_jejak(batas)
+        if cari.strip():
+            k = cari.strip().lower()
+            data = [j for j in data
+                    if k in f"{j['username']} {j['aksi']} {j['detail'] or ''}".lower()]
+        tabel(["Waktu", "Username", "Peran", "Aksi", "Detail"],
+              [[j["waktu"], j["username"], j["peran"], j["aksi"], j["detail"] or "-"] for j in data],
+              kosong="Belum ada aktivitas tercatat.")
+        st.caption("Waktu jejak tersimpan dalam UTC (bisa berbeda 7 jam dari WIB).")
+
+
 # ====================================================================== ROUTER
-{MENU[0]: page_beranda, MENU[1]: page_kelola, MENU[2]: page_pelanggan,
- MENU[3]: page_booking, MENU[4]: page_nota}[st.session_state["menu"]]()
+admin_aktif = st.session_state["admin"]
+izin_menu = MENU_IZIN.get(st.session_state["menu"])
+if izin_menu and not dbx.boleh(admin_aktif.get("peran"), izin_menu):
+    st.session_state["menu"] = MENU[0]
+
+PAGES = {MENU[0]: page_beranda, MENU[1]: page_kelola, MENU[2]: page_pelanggan,
+         MENU[3]: page_booking, MENU[4]: page_nota, MENU[5]: page_laporan,
+         MENU[6]: page_akses}
+PAGES[st.session_state["menu"]]()

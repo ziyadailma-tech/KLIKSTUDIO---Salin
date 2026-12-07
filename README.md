@@ -1,12 +1,38 @@
 # KlikStudio - Booking Foto (Streamlit)
 
+Aplikasi administrasi studio foto: data pelanggan, paket, slot jadwal, booking, nota antrean,
+hak akses per peran, jejak aktivitas, serta dasbor & laporan per periode (unduh CSV).
+
 ## Cara menjalankan (VS Code)
 1. Buka folder ini di VS Code, lalu buka terminal.
 2. (Opsional) buat virtual env:  python -m venv venv  ->  venv\Scripts\activate  (Windows) / source venv/bin/activate (Mac/Linux)
 3. pip install -r requirements.txt
 4. streamlit run app.py
 
-Saat dijalankan lokal, database SQLite (`klikstudio_app.db`) dibuat otomatis. Akun admin lokal pertama dibuat melalui Sign Up.
+Saat dijalankan lokal, database SQLite (`klikstudio_app.db`) dibuat otomatis. Akun admin lokal pertama dibuat melalui Sign Up; slot dan data contoh dibuat otomatis saat admin sudah ada.
+
+## Peran & hak akses (P12)
+- **Admin**: semua menu, termasuk Kelola Studio, Data Pelanggan, Dasbor & Laporan, dan Akses & Jejak.
+- **Kasir**: Beranda, Booking, dan Nota Antrean.
+
+Admin membuat akun kasir dan mengubah peran di menu **Akses & Jejak → Akun & Peran**. Menu sidebar
+menyesuaikan peran secara otomatis; aksi di luar izin ditolak oleh lapisan database dan dicatat sebagai
+"Akses ditolak". Setiap pembuatan/konfirmasi/pembatalan booking, perubahan data master, dan perubahan
+akun tercatat di **Jejak Aktivitas** (waktu UTC).
+
+## Dasbor & laporan (P13)
+Menu **Dasbor & Laporan** menampilkan indikator periode terpilih (total booking, pendapatan booking
+Selesai, potensi booking Dikonfirmasi, pembatalan), rekap per paket, tabel transaksi, dan unduhan CSV
+(dipisah `;`, UTF-8 BOM agar rapi di Excel). Pendapatan = Σ harga booking berstatus Selesai, sehingga
+ringkasan selalu cocok dengan baris transaksi.
+
+## Tes & uji folder bersih (P14)
+```bash
+python -m unittest discover -s tests -v
+```
+Mencakup aturan slot/booking/status, hash sandi, izin per peran, jejak audit, rekap laporan, migrasi
+database lama, serta smoke test UI (login, menu per peran, halaman P12/P13). Untuk uji instalasi bersih:
+salin proyek ke folder baru tanpa `.db`, jalankan `pip install -r requirements.txt`, lalu `streamlit run app.py`.
 
 ## Deploy dengan Supabase
 Untuk penggunaan online, aplikasi memakai PostgreSQL Supabase agar data tersimpan di luar server Streamlit. Tambahkan nilai berikut di Streamlit Cloud pada **App settings → Secrets** (jangan commit nilai rahasia ke GitHub):
@@ -20,8 +46,17 @@ ADMIN_PASSWORD = "password_admin_minimal_8_karakter"
 
 Salin connection string PostgreSQL dari pengaturan database Supabase. Setelah rahasia tersebut tersedia, aplikasi membuat tabel dan akun admin awal secara otomatis. Pendaftaran admin dinonaktifkan saat menggunakan PostgreSQL dan data contoh tidak dimasukkan.
 
+## Alur demo UAS (P15)
+1. Login sebagai Admin.
+2. Data master: tambah pelanggan dan paket foto di menu masing-masing.
+3. Transaksi: buat slot, lalu catat booking (Simpan & Konfirmasi → nota antrean terbit).
+4. Laporan: buka Dasbor & Laporan, pilih periode, unduh CSV.
+5. Hak akses: buat akun Kasir di Akses & Jejak, login sebagai Kasir untuk menunjukkan menu terbatas
+   dan penolakan aksi tanpa izin, lalu cek Jejak Aktivitas sebagai Admin.
+
 ## Struktur
 - app.py        : tampilan (Streamlit)
-- database.py   : database SQLite + aturan bisnis (slot, bentrok jadwal, status, nota)
+- database.py   : database SQLite/PostgreSQL + aturan bisnis (slot, bentrok jadwal, status, nota, izin, audit)
+- tests/        : tes aturan bisnis dan smoke test UI
 - assets/       : logo KlikStudio (opsional; logo cadangan dipakai jika file tidak tersedia)
 - .streamlit/config.toml : tema terang
