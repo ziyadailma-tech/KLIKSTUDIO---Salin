@@ -6,19 +6,34 @@ Jalankan:  streamlit run app.py
 import base64
 import html
 import importlib
+import os
 from datetime import date, datetime, time
 from pathlib import Path
 
 import streamlit as st
+from streamlit.errors import StreamlitSecretNotFoundError
 from PIL import Image
+
+for secret_name in ("APP_ENV", "DATABASE_URL", "ADMIN_USERNAME", "ADMIN_PASSWORD"):
+    try:
+        os.environ[secret_name] = str(st.secrets[secret_name])
+    except (KeyError, StreamlitSecretNotFoundError):
+        pass
 
 import database as dbx
 # Streamlit bisa mempertahankan modul database lama saat hot reload.
 importlib.reload(dbx)
 from database import fmt_jam, rupiah, tgl_id
 
+APP_ENV = os.environ.get("APP_ENV", "local").strip().lower()
+if APP_ENV not in {"local", "production"}:
+    raise RuntimeError("APP_ENV must be either 'local' or 'production'.")
+if APP_ENV == "production" and not dbx.is_postgres():
+    raise RuntimeError("Set DATABASE_URL in Streamlit secrets before running in production.")
+
 ASSETS = Path(__file__).parent / "assets"
-SEED_CONTOH = True          # ubah ke False kalau tidak mau data contoh (Rina, Dimas, dst.)
+SIGNUP_ALLOWED = APP_ENV != "production" and not dbx.is_postgres()
+SEED_CONTOH = SIGNUP_ALLOWED
 
 logo_icon = ASSETS / "logo_icon_transparent.png"
 st.set_page_config(page_title="KlikStudio",
@@ -302,16 +317,21 @@ def page_login():
     _, kolom, _ = st.columns([1, 1.35, 1])
     with kolom:
         H(f'<div class="login-logo"><img src="{img_uri("logo_wordmark_transparent.png")}"></div>')
-        H('<div class="login-title"><h1>Akses Admin</h1><p>Pilih Sign In atau Sign Up untuk melanjutkan.</p></div>')
-        if st.session_state["auth_choice"] != st.session_state["auth_mode"]:
-            st.session_state["auth_choice"] = st.session_state["auth_mode"]
-        st.segmented_control("Pilihan akses", ["Sign In", "Sign Up"], key="auth_choice",
-                             on_change=sync_auth_mode)
+        if SIGNUP_ALLOWED:
+            H('<div class="login-title"><h1>Akses Admin</h1><p>Pilih Sign In atau Sign Up untuk melanjutkan.</p></div>')
+            if st.session_state["auth_choice"] != st.session_state["auth_mode"]:
+                st.session_state["auth_choice"] = st.session_state["auth_mode"]
+            st.segmented_control("Pilihan akses", ["Sign In", "Sign Up"], key="auth_choice",
+                                 on_change=sync_auth_mode)
+        else:
+            st.session_state["auth_mode"] = "Sign In"
+            st.session_state["auth_choice"] = "Sign In"
+            H('<div class="login-title"><h1>Akses Admin</h1><p>Masuk dengan akun admin studio.</p></div>')
         notice = st.session_state.pop("auth_notice", None)
         if notice:
             {"success": st.success, "error": st.error}[notice[0]](notice[1])
         with st.container(border=True):
-            if st.session_state["auth_mode"] == "Sign Up":
+            if SIGNUP_ALLOWED and st.session_state["auth_mode"] == "Sign Up":
                 H('<div class="auth-form-title"><h2>Buat Akun Admin</h2>'
                   '<p>Daftarkan username dan password untuk mengakses dashboard.</p></div>')
                 with st.form("form_daftar_admin", clear_on_submit=True):
@@ -349,7 +369,8 @@ def page_login():
                             st.rerun()
                         else:
                             st.error("Username atau password salah.")
-        H('<div class="login-note">Akun baru dapat dibuat melalui pilihan Sign Up.</div>')
+        if SIGNUP_ALLOWED:
+            H('<div class="login-note">Akun baru dapat dibuat melalui pilihan Sign Up.</div>')
 
 
 dbx.init_db(SEED_CONTOH)

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-KlikStudio - lapisan database & aturan bisnis (SQLite).
+KlikStudio - lapisan database & aturan bisnis (SQLite lokal / PostgreSQL hosted).
 
 Berisi 6 entitas sesuai ERD: ADMIN, PELANGGAN, PAKET_FOTO, JADWAL_STUDIO,
 BOOKING, dan NOTA_ANTREAN (+ tabel kecil PENGATURAN untuk jam operasional).
@@ -8,6 +8,7 @@ File ini TIDAK memakai Streamlit, jadi aturan bisnis bisa diuji terpisah.
 """
 import hashlib
 import hmac
+import os
 import re
 import secrets
 import sqlite3
@@ -15,9 +16,12 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import psycopg
+
 DB_PATH = Path(__file__).parent / "klikstudio_app.db"
 PASSWORD_ITERATIONS = 260_000
-DEFAULT_ADMIN_PASSWORD = "12345678"
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+INTEGRITY_ERRORS = (sqlite3.IntegrityError, psycopg.IntegrityError)
 
 # ------------------------------------------------------------------ konstanta
 STATUS_BOOKING = ["Menunggu", "Dikonfirmasi", "Selesai", "Dibatalkan"]
@@ -67,14 +71,14 @@ CREATE TABLE IF NOT EXISTS booking (
     id_jadwal      INTEGER NOT NULL REFERENCES jadwal_studio(id_jadwal),
     status_booking TEXT NOT NULL DEFAULT 'Menunggu'
                    CHECK (status_booking IN ('Menunggu','Dikonfirmasi','Selesai','Dibatalkan')),
-    dibuat_pada    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+    dibuat_pada    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS nota_antrean (
     id_nota         INTEGER PRIMARY KEY AUTOINCREMENT,
     id_booking      INTEGER NOT NULL UNIQUE REFERENCES booking(id_booking),
     nomor_antrean   INTEGER NOT NULL,
     tanggal_antrean TEXT NOT NULL,
-    waktu_terbit    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    waktu_terbit    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (tanggal_antrean, nomor_antrean)
 );
 CREATE TABLE IF NOT EXISTS pengaturan (
@@ -171,7 +175,7 @@ def daftar_admin(username: str, password: str):
         try:
             con.execute("INSERT INTO admin (username, password_admin) VALUES (?,?)",
                         (username, hash_password(password)))
-        except sqlite3.IntegrityError:
+        except INTEGRITY_ERRORS:
             return False, "Username sudah terdaftar. Silakan gunakan username lain."
     return True, "Akun berhasil didaftarkan. Silakan Sign In."
 
@@ -185,11 +189,75 @@ def norm_phone(raw: str) -> str:
 
 
 # ------------------------------------------------------------------ koneksi
+class _HybridRow(dict):
+    def __init__(self, names, values):
+        super().__init__(zip(names, values))
+        self._values = values
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+def _hybrid_row_factory(cursor):
+    names = [column.name for column in cursor.description]
+    return lambda values: _HybridRow(names, values)
+
+
+def _prepare_postgres_sql(sql):
+    sql = sql.replace(
+        "username=? COLLATE NOCASE",
+        "LOWER(username)=LOWER(?)",
+    )
+    sql = sql.replace(
+        "p.nama_pelanggan LIKE ?",
+        "p.nama_pelanggan ILIKE ?",
+    )
+    sql = sql.replace(
+        "ORDER BY p.nama_pelanggan COLLATE NOCASE",
+        "ORDER BY LOWER(p.nama_pelanggan)",
+    )
+    sql = sql.replace(
+        "INSERT OR REPLACE INTO pengaturan (kunci, nilai) VALUES (?,?)",
+        "INSERT INTO pengaturan (kunci, nilai) VALUES (?,?) "
+        "ON CONFLICT (kunci) DO UPDATE SET nilai=EXCLUDED.nilai",
+    )
+    return sql.replace("?", "%s")
+
+
+class _PostgresConnection:
+    def __init__(self, connection):
+        self._connection = connection
+
+    def execute(self, sql, params=()):
+        return self._connection.execute(_prepare_postgres_sql(sql), params)
+
+    def executemany(self, sql, params):
+        return self._connection.executemany(_prepare_postgres_sql(sql), params)
+
+    def executescript(self, script):
+        for statement in script.split(";"):
+            if statement.strip():
+                self.execute(statement)
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
+
+
+def is_postgres() -> bool:
+    return bool(DATABASE_URL)
+
+
 @contextmanager
 def db():
-    con = sqlite3.connect(DB_PATH)
-    con.row_factory = sqlite3.Row
-    con.execute("PRAGMA foreign_keys = ON")
+    if is_postgres():
+        raw_con = psycopg.connect(DATABASE_URL, row_factory=_hybrid_row_factory)
+        con = _PostgresConnection(raw_con)
+    else:
+        con = sqlite3.connect(DB_PATH)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA foreign_keys = ON")
     try:
         yield con
         con.commit()
@@ -354,8 +422,8 @@ def _pelanggan_upsert(con, nama: str, telepon: str) -> int:
             con.execute("UPDATE pelanggan SET nama_pelanggan=? WHERE id_pelanggan=?",
                         (nama, r["id_pelanggan"]))
         return r["id_pelanggan"]
-    return con.execute("INSERT INTO pelanggan (nama_pelanggan, no_telepon) VALUES (?,?)",
-                       (nama, telepon)).lastrowid
+    return con.execute("INSERT INTO pelanggan (nama_pelanggan, no_telepon) VALUES (?,?) "
+                       "RETURNING id_pelanggan", (nama, telepon)).fetchone()[0]
 
 
 def _validasi_pelanggan(nama: str, telepon: str):
@@ -417,8 +485,8 @@ def terbitkan_nota(con, id_booking: int) -> int:
     # nomor dimulai dari 1 pada setiap TANGGAL BOOKING (bukan tanggal tombol ditekan)
     nomor = con.execute("SELECT COALESCE(MAX(nomor_antrean),0)+1 FROM nota_antrean WHERE tanggal_antrean=?",
                         (tgl,)).fetchone()[0]
-    return con.execute("INSERT INTO nota_antrean (id_booking, nomor_antrean, tanggal_antrean) VALUES (?,?,?)",
-                       (id_booking, nomor, tgl)).lastrowid
+    return con.execute("INSERT INTO nota_antrean (id_booking, nomor_antrean, tanggal_antrean) "
+                       "VALUES (?,?,?) RETURNING id_nota", (id_booking, nomor, tgl)).fetchone()[0]
 
 
 def nota_txt(b: dict) -> str:
@@ -459,7 +527,8 @@ def simpan_booking(nama: str, telepon: str, id_paket: int, id_jadwal: int, konfi
             return False, "Ditolak: jadwal bertabrakan dengan booking lain.", None
         id_pel = _pelanggan_upsert(con, nama, telepon)
         id_b = con.execute("INSERT INTO booking (id_admin, id_pelanggan, id_paket, id_jadwal, status_booking) "
-                           "VALUES (1,?,?,?, 'Menunggu')", (id_pel, id_paket, id_jadwal)).lastrowid
+                           "VALUES (1,?,?,?, 'Menunggu') RETURNING id_booking",
+                           (id_pel, id_paket, id_jadwal)).fetchone()[0]
         con.execute("UPDATE jadwal_studio SET status_jadwal='Terpesan' WHERE id_jadwal=?", (id_jadwal,))
         if konfirmasi:
             terbitkan_nota(con, id_b)
@@ -558,12 +627,24 @@ def hapus_paket(id_paket: int):
 # ------------------------------------------------------------------ inisialisasi
 def init_db(seed_contoh: bool = True):
     with db() as con:
-        con.executescript(SCHEMA)
+        schema = SCHEMA
+        if is_postgres():
+            schema = schema.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+            schema = schema.replace(
+                "DEFAULT CURRENT_TIMESTAMP",
+                "DEFAULT (CURRENT_TIMESTAMP::text)",
+            )
+        con.executescript(schema)
         if con.execute("SELECT COUNT(*) FROM admin").fetchone()[0] == 0:
-            con.execute("INSERT INTO admin (username, password_admin, nama) VALUES ('admin',?,'Admin KlikStudio')",
-                        (hash_password(DEFAULT_ADMIN_PASSWORD),))
-        con.execute("UPDATE admin SET password_admin=? WHERE username='admin' AND password_admin='-'",
-                    (hash_password(DEFAULT_ADMIN_PASSWORD),))
+            if is_postgres():
+                username = os.environ.get("ADMIN_USERNAME", "").strip()
+                password = os.environ.get("ADMIN_PASSWORD", "")
+                if not 3 <= len(username) <= 32 or not re.fullmatch(r"[A-Za-z0-9_]+", username):
+                    raise RuntimeError("Set ADMIN_USERNAME in Streamlit secrets (3-32 letters, numbers, or underscores).")
+                if not 8 <= len(password) <= 128:
+                    raise RuntimeError("Set ADMIN_PASSWORD in Streamlit secrets (8-128 characters).")
+                con.execute("INSERT INTO admin (username, password_admin, nama) VALUES (?,?,?)",
+                            (username, hash_password(password), "Admin KlikStudio"))
         if con.execute("SELECT COUNT(*) FROM paket_foto").fetchone()[0] == 0:
             con.executemany("INSERT INTO paket_foto (nama_paket, durasi_sesi, harga) VALUES (?,?,?)",
                             [("Paket Solo", 30, 150000), ("Paket Couple", 60, 300000),
