@@ -29,15 +29,15 @@ class KlikStudioDatabaseTest(unittest.TestCase):
         self.assertEqual(self.owner["peran"], "Owner")
         self.assertEqual(self.owner["status_akun"], "Aktif")
 
-        ok, msg = dbx.daftar_admin("kepala_uji", "rahasia123")
+        ok, msg = dbx.daftar_admin("admin_uji", "rahasia123")
         self.assertTrue(ok, msg)
-        pending = dbx.autentikasi_admin("kepala_uji", "rahasia123")
+        pending = dbx.autentikasi_admin("admin_uji", "rahasia123")
         self.assertEqual(pending["status_akun"], "Menunggu")
-        ok, msg = dbx.setujui_akun(pending["id_admin"], "Kepala", aktor=self.owner)
+        ok, msg = dbx.setujui_akun(pending["id_admin"], "Admin", aktor=self.owner)
         self.assertTrue(ok, msg)
-        self.admin = dbx.autentikasi_admin("kepala_uji", "rahasia123")
+        self.admin = dbx.autentikasi_admin("admin_uji", "rahasia123")
         self.assertIsNotNone(self.admin)
-        self.assertEqual(self.admin["peran"], "Kepala")
+        self.assertEqual(self.admin["peran"], "Admin")
         self.assertEqual(self.admin["status_akun"], "Aktif")
 
         ok, msg = dbx.simpan_akun("petugas_uji", "rahasia123", "Petugas", aktor=self.admin)
@@ -131,7 +131,7 @@ class KlikStudioDatabaseTest(unittest.TestCase):
         self.assertTrue(any(j["aksi"] == "Booking dibuat" and j["username"] == "petugas_uji"
                             for j in jejak))
 
-    def test_petugas_tidak_boleh_membatalkan_hanya_kepala(self):
+    def test_petugas_tidak_boleh_membatalkan_hanya_admin(self):
         slots = self._slots()
         paket = self._paket()
         ok, msg, idb = dbx.simpan_booking("Tina", "081234567804", paket["id_paket"],
@@ -150,22 +150,22 @@ class KlikStudioDatabaseTest(unittest.TestCase):
         self.assertEqual(dbx.get_booking(idb)["status_booking"], "Dibatalkan")
 
     def test_pendaftar_menunggu_persetujuan_owner(self):
-        ok, msg = dbx.daftar_admin("calon_kepala", "rahasia123", nama="Calon Kepala")
+        ok, msg = dbx.daftar_admin("calon_admin", "rahasia123", nama="Calon Admin")
         self.assertTrue(ok, msg)
-        calon = dbx.autentikasi_admin("calon_kepala", "rahasia123")
+        calon = dbx.autentikasi_admin("calon_admin", "rahasia123")
         self.assertEqual(calon["status_akun"], "Menunggu")
         self.assertEqual(calon["peran"], "Petugas")
-        self.assertEqual(calon["nama"], "Calon Kepala")
+        self.assertEqual(calon["nama"], "Calon Admin")
 
-        ok, msg = dbx.setujui_akun(calon["id_admin"], "Kepala", aktor=self.admin)
+        ok, msg = dbx.setujui_akun(calon["id_admin"], "Admin", aktor=self.admin)
         self.assertFalse(ok)
         self.assertIn("Ditolak", msg)
 
-        ok, msg = dbx.setujui_akun(calon["id_admin"], "Kepala", aktor=self.owner)
+        ok, msg = dbx.setujui_akun(calon["id_admin"], "Admin", aktor=self.owner)
         self.assertTrue(ok, msg)
-        aktif = dbx.autentikasi_admin("calon_kepala", "rahasia123")
+        aktif = dbx.autentikasi_admin("calon_admin", "rahasia123")
         self.assertEqual(aktif["status_akun"], "Aktif")
-        self.assertEqual(aktif["peran"], "Kepala")
+        self.assertEqual(aktif["peran"], "Admin")
 
         ok, msg = dbx.daftar_admin("calon_ditolak", "rahasia123")
         self.assertTrue(ok, msg)
@@ -200,11 +200,11 @@ class KlikStudioDatabaseTest(unittest.TestCase):
         self.assertIsNone(dbx.autentikasi_admin("petugas_uji", "rahasia123"))
         self.assertIsNotNone(dbx.autentikasi_admin("petugas_uji", "sandibaru123"))
 
-        ok, msg = dbx.ubah_peran(self.kasir["id_admin"], "Kepala", aktor=self.kasir)
+        ok, msg = dbx.ubah_peran(self.kasir["id_admin"], "Admin", aktor=self.kasir)
         self.assertFalse(ok)
-        ok, msg = dbx.ubah_peran(self.kasir["id_admin"], "Kepala", aktor=self.owner)
+        ok, msg = dbx.ubah_peran(self.kasir["id_admin"], "Admin", aktor=self.owner)
         self.assertTrue(ok, msg)
-        self.assertEqual(dbx.autentikasi_admin("petugas_uji", "sandibaru123")["peran"], "Kepala")
+        self.assertEqual(dbx.autentikasi_admin("petugas_uji", "sandibaru123")["peran"], "Admin")
 
         ok, msg = dbx.hapus_akun(self.owner["id_admin"], aktor=self.owner)
         self.assertFalse(ok)

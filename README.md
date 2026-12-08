@@ -18,13 +18,13 @@ sudah ada akun aktif.
 ## Peran & hak akses (P12)
 - **Owner**: hanya Dasbor & Laporan dan Akses & Jejak — menyetujui pendaftar baru, mengubah peran,
   menghapus akun, dan memantau jejak. Owner tidak membuat transaksi.
-- **Kepala**: semua menu operasional (Kelola Studio, Data Pelanggan, Booking, Nota Antrean,
+- **Admin**: semua menu operasional (Kelola Studio, Data Pelanggan, Booking, Nota Antrean,
   Dasbor & Laporan, Akses & Jejak, Uji & Demo) termasuk membatalkan/mengoreksi transaksi.
 - **Petugas**: Beranda, Booking, dan Nota Antrean saja — tidak bisa membatalkan transaksi,
   mengubah data master, atau membuka laporan/akun.
 
 Pendaftaran mandiri (**Ajukan Akun**) hanya berupa permintaan; akun aktif setelah Owner menyetujui
-dan memilih peran (Kepala/Petugas). Owner bisa membuat akun langsung, Kepala hanya bisa membuat
+dan memilih peran (Admin/Petugas). Owner bisa membuat akun langsung, Admin hanya bisa membuat
 akun Petugas. Menu sidebar menyesuaikan peran secara otomatis; aksi di luar izin ditolak oleh
 lapisan database dan dicatat sebagai "Akses ditolak" di **Jejak Aktivitas** (waktu UTC). Setiap
 pembuatan/konfirmasi/pembatalan booking, perubahan data master, perubahan akun, dan perubahan sandi
@@ -46,7 +46,7 @@ database lama, smoke test UI, serta penyiapan data demo. Untuk uji instalasi ber
 folder baru tanpa `.db`, jalankan `pip install -r requirements.txt`, lalu `streamlit run app.py`.
 
 Di aplikasi, buka menu **Uji & Demo → Uji Aplikasi** lalu klik *Jalankan Uji Sekarang*. Pemeriksaan
-(koneksi database, hash sandi, matriks izin, nota, konsistensi slot, rekap laporan, jejak) tampil
+(koneksi database, hash sandi, aturan izin, nota, konsistensi slot, rekap laporan, jejak) tampil
 sebagai Lolos/Peringatan/Gagal dan dapat dicatat ke Jejak Aktivitas sebagai bukti hasil uji.
 
 ## Deploy dengan Supabase
@@ -63,9 +63,8 @@ ADMIN_NAME = "Ziyada"
 Salin connection string PostgreSQL dari pengaturan database Supabase. Setelah rahasia tersebut
 tersedia, aplikasi membuat tabel dan akun awal dari `ADMIN_USERNAME`/`ADMIN_PASSWORD` sebagai
 **Owner** (nama tampilan dari `ADMIN_NAME`, opsional). Pendaftaran mandiri di server hanya berupa
-permintaan yang harus disetujui Owner, dan data contoh tidak dimasukkan. Database lama (peran
-Admin/Kasir) dimigrasikan otomatis: Admin → Kepala, Kasir → Petugas, dan satu akun ditetapkan
-menjadi Owner.
+permintaan yang harus disetujui Owner, dan data contoh tidak dimasukkan. Database lama dimigrasikan
+otomatis: peran Kasir → Petugas, label lama Kepala → Admin, dan satu akun ditetapkan menjadi Owner.
 
 ## Alur demo UAS (P15)
 Menu **Uji & Demo → Siapkan Demo** menampilkan checklist kesiapan demo (akun, paket, slot, booking,
@@ -74,13 +73,13 @@ paket, slot, serta tiga booking contoh (Menunggu, Dikonfirmasi, Selesai) secara 
 tidak menggandakan data bila ditekan ulang. Setelah checklist hijau, jalankan alur demo:
 
 1. Ajukan akun baru dari halaman login, lalu login sebagai Owner dan setujui permintaan itu.
-2. Login sebagai Kepala untuk operasional harian.
+2. Login sebagai Admin untuk operasional harian.
 3. Data master: tambah pelanggan dan paket foto di menu masing-masing.
 4. Transaksi: buat slot, lalu catat booking (Simpan & Konfirmasi → nota antrean terbit).
-5. Laporan: buka Dasbor & Laporan sebagai Owner/Kepala, pilih periode, unduh CSV.
+5. Laporan: buka Dasbor & Laporan sebagai Owner/Admin, pilih periode, unduh CSV.
 6. Hak akses: login sebagai Petugas untuk menunjukkan menu terbatas dan penolakan pembatalan
    transaksi, lalu cek Jejak Aktivitas sebagai Owner.
-7. Uji: buka Uji & Demo → Uji Aplikasi sebagai Kepala, jalankan uji, lalu catat hasilnya.
+7. Uji: buka Uji & Demo → Uji Aplikasi sebagai Admin, jalankan uji, lalu catat hasilnya.
 
 ## Struktur
 - app.py        : tampilan (Streamlit)

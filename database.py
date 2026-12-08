@@ -36,14 +36,14 @@ BULAN = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli",
          "Agustus", "September", "Oktober", "November", "Desember"]
 HARI = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
 
-PERAN_LIST = ["Owner", "Kepala", "Petugas"]
+PERAN_LIST = ["Owner", "Admin", "Petugas"]
 IZIN_PERAN = {
     "Owner": {"laporan", "akun"},
-    "Kepala": {"beranda", "studio", "pelanggan", "booking", "koreksi", "nota", "laporan", "akun", "uji"},
+    "Admin": {"beranda", "studio", "pelanggan", "booking", "koreksi", "nota", "laporan", "akun", "uji"},
     "Petugas": {"beranda", "booking", "nota"},
 }
 # Peran yang boleh diberikan tiap aktor saat membuat/mengubah akun.
-PERAN_DIBERIKAN = {"Owner": {"Kepala", "Petugas"}, "Kepala": {"Petugas"}}
+PERAN_DIBERIKAN = {"Owner": {"Admin", "Petugas"}, "Admin": {"Petugas"}}
 LABEL_IZIN = {
     "beranda": "Beranda & ringkasan operasional",
     "studio": "Kelola studio (slot & paket)",
@@ -375,7 +375,7 @@ def simpan_akun(username: str, password: str, peran: str, aktor=None, nama: str 
     if aktor is not None and not boleh(aktor.get("peran"), "akun"):
         return False, _izin_ditolak(aktor, "akun", "Tambah akun")
     if peran not in PERAN_LIST or peran == "Owner":
-        return False, "Peran yang bisa dibuat: Petugas atau Kepala."
+        return False, "Peran yang bisa dibuat: Petugas atau Admin."
     if aktor is not None and peran not in PERAN_DIBERIKAN.get(aktor.get("peran"), set()):
         return False, f"Peran {aktor.get('peran')} tidak boleh membuat akun {peran}. Persetujuan Owner diperlukan."
     nama = (nama or "").strip()[:60]
@@ -396,8 +396,8 @@ def simpan_akun(username: str, password: str, peran: str, aktor=None, nama: str 
 def setujui_akun(id_admin: int, peran: str, aktor=None):
     if aktor is not None and (aktor.get("peran") != "Owner" or not boleh(aktor.get("peran"), "akun")):
         return False, _izin_ditolak(aktor, "akun Owner", "Setujui akun")
-    if peran not in ("Kepala", "Petugas"):
-        return False, "Peran persetujuan harus Kepala atau Petugas."
+    if peran not in ("Admin", "Petugas"):
+        return False, "Peran persetujuan harus Admin atau Petugas."
     with db() as con:
         a = con.execute("SELECT username, status_akun FROM admin WHERE id_admin=?", (id_admin,)).fetchone()
         if not a:
@@ -426,8 +426,8 @@ def tolak_akun(id_admin: int, aktor=None):
 def ubah_peran(id_admin: int, peran: str, aktor=None):
     if aktor is not None and (aktor.get("peran") != "Owner" or not boleh(aktor.get("peran"), "akun")):
         return False, _izin_ditolak(aktor, "akun Owner", "Ubah peran")
-    if peran not in ("Kepala", "Petugas"):
-        return False, "Peran harus Kepala atau Petugas."
+    if peran not in ("Admin", "Petugas"):
+        return False, "Peran harus Admin atau Petugas."
     if aktor and id_admin == aktor.get("id_admin"):
         return False, "Peran akun sendiri tidak bisa diubah."
     with db() as con:
@@ -937,26 +937,26 @@ def cek_kesehatan() -> list:
     tambah("Koneksi database", True, "PostgreSQL (Supabase)" if is_postgres() else "SQLite (lokal)")
 
     jumlah_owner = one("SELECT COUNT(*) c FROM admin WHERE role='Owner'")["c"]
-    jumlah_kepala = one("SELECT COUNT(*) c FROM admin WHERE role='Kepala'")["c"]
+    jumlah_admin = one("SELECT COUNT(*) c FROM admin WHERE role='Admin'")["c"]
     jumlah_menunggu = one("SELECT COUNT(*) c FROM admin WHERE status_akun='Menunggu'")["c"]
     tambah("Akun Owner tersedia", jumlah_owner >= 1,
-           f"{jumlah_owner} Owner · {jumlah_kepala} Kepala")
-    tambah("Akun Kepala tersedia", jumlah_kepala >= 1,
-           f"{jumlah_kepala} akun Kepala (buat/ setujui agar operasional lengkap)", peringatan=True)
+           f"{jumlah_owner} Owner · {jumlah_admin} Admin")
+    tambah("Akun Admin tersedia", jumlah_admin >= 1,
+           f"{jumlah_admin} akun Admin (buat/ setujui agar operasional lengkap)", peringatan=True)
 
     akun = rows("SELECT username, password_admin FROM admin")
     hash_ok = bool(akun) and all(str(a["password_admin"]).startswith("pbkdf2_sha256$") for a in akun)
     tambah("Sandi tersimpan sebagai hash", hash_ok,
            "pbkdf2_sha256 untuk semua akun" if hash_ok else "Ada sandi yang belum memakai hash")
 
-    izin_ok = (boleh("Kepala", "koreksi") and boleh("Kepala", "uji") and boleh("Kepala", "akun")
+    izin_ok = (boleh("Admin", "koreksi") and boleh("Admin", "uji") and boleh("Admin", "akun")
                and boleh("Owner", "akun") and boleh("Owner", "laporan")
                and not boleh("Owner", "koreksi") and not boleh("Owner", "booking")
                and boleh("Petugas", "booking") and boleh("Petugas", "nota")
                and not boleh("Petugas", "koreksi") and not boleh("Petugas", "laporan")
                and not boleh("Petugas", "akun"))
-    tambah("Matriks izin per peran", izin_ok,
-           "Owner baca & persetujuan · Kepala operasional penuh · Petugas catat transaksi")
+    tambah("Aturan izin per peran", izin_ok,
+           "Owner baca & persetujuan · Admin operasional penuh · Petugas catat transaksi")
 
     tambah("Permintaan akun diproses", jumlah_menunggu == 0,
            f"{jumlah_menunggu} akun menunggu persetujuan Owner", peringatan=True)
@@ -1099,12 +1099,12 @@ def init_db(seed_contoh: bool = True):
             )
         con.executescript(schema)
         if "role" not in _kolom_tabel(con, "admin"):
-            con.execute("ALTER TABLE admin ADD COLUMN role TEXT NOT NULL DEFAULT 'Kepala'")
+            con.execute("ALTER TABLE admin ADD COLUMN role TEXT NOT NULL DEFAULT 'Admin'")
         if "status_akun" not in _kolom_tabel(con, "admin"):
             con.execute("ALTER TABLE admin ADD COLUMN status_akun TEXT NOT NULL DEFAULT 'Aktif'")
-        con.execute("UPDATE admin SET role='Kepala' WHERE role='Admin'")
+        con.execute("UPDATE admin SET role='Admin' WHERE role='Kepala'")
         con.execute("UPDATE admin SET role='Petugas' WHERE role='Kasir'")
-        con.execute("UPDATE admin SET role='Petugas' WHERE role NOT IN ('Owner','Kepala','Petugas')")
+        con.execute("UPDATE admin SET role='Petugas' WHERE role NOT IN ('Owner','Admin','Petugas')")
         con.execute("UPDATE admin SET status_akun='Aktif' WHERE status_akun IS NULL OR status_akun=''")
         if (not con.execute("SELECT 1 FROM admin WHERE role='Owner' LIMIT 1").fetchone()
                 and con.execute("SELECT COUNT(*) FROM admin").fetchone()[0] > 0):

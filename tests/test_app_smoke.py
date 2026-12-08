@@ -12,7 +12,7 @@ from streamlit.testing.v1 import AppTest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-ADMIN = {"id_admin": 9001, "username": "uji_kepala", "nama": "Kepala Uji", "peran": "Kepala",
+ADMIN = {"id_admin": 9001, "username": "uji_admin", "nama": "Admin Uji", "peran": "Admin",
          "status_akun": "Aktif"}
 KASIR = {"id_admin": 9002, "username": "uji_petugas", "nama": "Petugas Uji", "peran": "Petugas",
          "status_akun": "Aktif"}
@@ -49,7 +49,7 @@ class KlikStudioAppTest(unittest.TestCase):
             teks = " ".join(m.value for m in at.markdown)
             self.assertIn(penanda, teks)
 
-    def test_kepala_melihat_semua_menu_dan_halaman_baru(self):
+    def test_admin_melihat_semua_menu_dan_halaman_baru(self):
         at = self._app(ADMIN)
         opsi = list(at.radio[0].options)
         self.assertEqual(len(opsi), 8)
